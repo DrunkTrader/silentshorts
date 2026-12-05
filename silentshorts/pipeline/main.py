@@ -1417,7 +1417,8 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
         from silentshorts.render import subtitles as _subs
         style = _subs.auto_caption_style(os.environ.get("AUTO_CAPTION_PRESET"))
         # Hindi, Hinglish script: Roman words, same timings (the saved transcript stays Devanagari).
-        transcript = hinglish.for_captions(transcript, os.environ.get("HINDI_SCRIPT"))
+        if features.enabled("hinglish"):
+            transcript = hinglish.for_captions(transcript, os.environ.get("HINDI_SCRIPT"))
         transcript = features.run("profanity_mask", _mask_captions, transcript, default=transcript)
         output_dir = os.path.dirname(clip_path)
         stem = os.path.basename(clip_path)
@@ -2881,7 +2882,7 @@ if __name__ == '__main__':
     # without TWITCH_CLIENT_ID). A URL call, so it runs before the download and
     # the early pick below gets it too.
     viewer_clips = []
-    if args.url and not args.skip_analysis:
+    if args.url and not args.skip_analysis and features.enabled("twitch_signal"):
         viewer_clips = twitch_signals.viewer_clips_for_job(args.url, 0)
     # Chat replay for a past YouTube stream: slow, so it downloads in the
     # background while the video does and is read just before the pick.
@@ -3138,7 +3139,7 @@ if __name__ == '__main__':
         # 4. Pick clips (speech windows, non-speech windows, vision as last resort)
         early_clips = (early_state or {}).get("clips") if early_state else None
         yt = replay_ok and str(source_meta.get('extractor') or '').lower().startswith('youtube')
-        replay_heat = source_meta.get('heatmap') if yt else None
+        replay_heat = source_meta.get('heatmap') if yt and features.enabled("heatmap_signal") else None
         vision = False
         if (transcript is not None and early_clips
                 and transcript is early_state["transcript"]):
