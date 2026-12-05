@@ -270,6 +270,24 @@ def test_reasoning_effort_sent_only_when_set(local, monkeypatch):
     assert bodies[1]["reasoning_effort"] == "none"
 
 
+@pytest.mark.parametrize("cores,fraction,expected", [
+    (8, None, 5),        # default 0.7
+    (8, "0.5", 4),
+    (2, None, 1),
+    (1, None, 1),        # never below one thread
+    (8, "0.01", 1),
+    (8, "lots", 5),      # unparseable -> default
+    (None, None, 1),     # os.cpu_count() can be None
+])
+def test_cpu_thread_cap(monkeypatch, cores, fraction, expected):
+    monkeypatch.setattr(llm_backend.os, "cpu_count", lambda: cores)
+    if fraction is None:
+        monkeypatch.delenv("LLM_CPU_FRACTION", raising=False)
+    else:
+        monkeypatch.setenv("LLM_CPU_FRACTION", fraction)
+    assert llm_backend.cpu_thread_cap() == expected
+
+
 def test_stream_stops_at_done_and_ignores_later_chunks(local, monkeypatch):
     monkeypatch.setenv("LLM_STREAM", "1")
     after = {"choices": [{"delta": {"content": "TRAILING"}}],

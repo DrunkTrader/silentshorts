@@ -1,0 +1,27 @@
+# GPU override for the backend. Needs an NVIDIA driver and the NVIDIA
+# Container Toolkit on the host:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build
+#
+# The Dockerfile picks the image with the GPU build arg. The default (GPU=0)
+# is CPU-only: CPU torch, requirements-cpu.lock, no osrender, so the card
+# would sit idle even with the device reserved below. GPU=1 installs CUDA
+# torch and requirements-gpu.lock (cuBLAS/cuDNN for faster-whisper,
+# onnxruntime-gpu for Parakeet) and compiles osrender, the one-pass GPU
+# reframe. The image sets NVIDIA_DRIVER_CAPABILITIES=compute,video,utility,
+# so NVENC/NVDEC come with the card. `python -m silentshorts.doctor` inside
+# the container reports which stages run on it.
+services:
+  backend:
+    build:
+      args:
+        GPU: "1"
+    environment:
+      - FFMPEG_ENCODER=auto   # NVENC when the probe passes, libx264 otherwise
+      - WHISPER_DEVICE=cuda   # falls back to the CPU on a CUDA error
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

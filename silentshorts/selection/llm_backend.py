@@ -90,6 +90,18 @@ def _timeout() -> float:
         return DEFAULT_TIMEOUT
 
 
+def cpu_thread_cap() -> int:
+    """Threads a local model should get: LLM_CPU_FRACTION (default 0.7) of the
+    cores, at least 1. Not sent with the request: Ollama's /v1 endpoint drops
+    ``options.num_thread`` (measured on 0.34), so the doctor prints this for a
+    Modelfile ``PARAMETER num_thread`` instead."""
+    try:
+        fraction = float(os.environ.get("LLM_CPU_FRACTION") or 0.7)
+    except ValueError:
+        fraction = 0.7
+    return max(1, int((os.cpu_count() or 1) * fraction))
+
+
 def _headers() -> dict:
     # Ollama ignores the key but the OpenAI client convention (and vLLM with
     # --api-key) wants the header present; "ollama" is the documented placeholder.
