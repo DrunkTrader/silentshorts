@@ -1,20 +1,24 @@
 import React, { useState, useEffect } from 'react';
 import { Key, Eye, EyeOff, Check } from 'lucide-react';
 
-export default function KeyInput({ onKeySet, savedKey }) {
+// Gemini key, plus the optional Twitch app (onTwitchSet) whose viewer clips
+// rank a VOD's moments. All of it stays in this browser.
+export default function KeyInput({ onKeySet, savedKey, note, twitchId = '', twitchSecret = '', onTwitchSet }) {
     const [key, setKey] = useState(savedKey || '');
     const [isVisible, setIsVisible] = useState(false);
     const [isSaved, setIsSaved] = useState(!!savedKey);
+    const [tId, setTId] = useState(twitchId);
+    const [tSecret, setTSecret] = useState(twitchSecret);
+    const twitchSaved = tId === twitchId && tSecret === twitchSecret;
 
     useEffect(() => {
         if (savedKey) setKey(savedKey);
     }, [savedKey]);
 
+    // An empty field clears a saved key (hosted users go back to the plan's key).
     const handleSave = () => {
-        if (key.trim().length > 0) {
-            onKeySet(key);
-            setIsSaved(true);
-        }
+        onKeySet(key.trim());
+        setIsSaved(!!key.trim());
     };
 
     return (
@@ -25,6 +29,7 @@ export default function KeyInput({ onKeySet, savedKey }) {
                 </div>
                 <h2 className="font-display lowercase text-lg text-ink">Gemini API Key</h2>
             </div>
+            {note && <p className="mb-3 text-xs text-muted">{note}</p>}
 
             <div className="flex flex-col sm:flex-row gap-3">
                 <div className="relative sm:flex-1">
@@ -50,10 +55,10 @@ export default function KeyInput({ onKeySet, savedKey }) {
                 </div>
                 <button
                     onClick={handleSave}
-                    disabled={!key || isSaved}
+                    disabled={isSaved || (!key && !savedKey)}
                     className={isSaved ? 'badge-ok px-4 cursor-default' : 'btn-primary'}
                 >
-                    {isSaved ? <><Check size={14} /> Ready</> : 'Set Key'}
+                    {isSaved ? <><Check size={14} /> Ready</> : key ? 'Set Key' : 'Clear Key'}
                 </button>
             </div>
             <p className="mt-3 text-xs text-muted">
@@ -68,6 +73,38 @@ export default function KeyInput({ onKeySet, savedKey }) {
                     Get your free Gemini API Key here →
                 </a>
             </p>
+
+            {onTwitchSet && (
+                <div className="mt-6 pt-4 border-t border-rule">
+                    <h3 className="text-sm font-medium text-ink lowercase mb-1">Twitch app (optional)</h3>
+                    <p className="text-xs text-muted mb-3">
+                        Lets a Twitch VOD use its viewers' clips to rank moments. Stored only in your browser.
+                    </p>
+                    <div className="flex flex-col sm:flex-row gap-3">
+                        <input
+                            type="password"
+                            value={tId}
+                            onChange={(e) => setTId(e.target.value.trim())}
+                            aria-label="Twitch client ID" placeholder="Client ID"
+                            className="input-field font-mono sm:flex-1"
+                        />
+                        <input
+                            type="password"
+                            value={tSecret}
+                            onChange={(e) => setTSecret(e.target.value.trim())}
+                            aria-label="Twitch client secret" placeholder="Client secret"
+                            className="input-field font-mono sm:flex-1"
+                        />
+                        <button
+                            onClick={() => onTwitchSet(tId, tSecret)}
+                            disabled={twitchSaved}
+                            className={twitchSaved && twitchId ? 'badge-ok px-4 cursor-default' : 'btn-primary'}
+                        >
+                            {twitchSaved && twitchId ? <><Check size={14} /> Saved</> : 'Save'}
+                        </button>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

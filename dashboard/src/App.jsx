@@ -321,6 +321,24 @@ function App() {
     return '';
   });
 
+  // Optional Twitch app ({id, secret}) for viewer-clip ranking, sent as the
+  // X-Twitch-* headers with a job. Encrypted like the other keys.
+  const [twitch, setTwitch] = useState(() => {
+    try { return JSON.parse(decrypt(localStorage.getItem('twitchApp_v1') || '') || '{}'); } catch (_) { return {}; }
+  });
+  const saveTwitch = (id, secret) => {
+    setTwitch({ id, secret });
+    if (id || secret) localStorage.setItem('twitchApp_v1', encrypt(JSON.stringify({ id, secret })));
+    else localStorage.removeItem('twitchApp_v1');
+  };
+  // Cloud: whether the server takes an entitled user's own keys (/api/config).
+  const [byokWeb, setByokWeb] = useState(false);
+  useEffect(() => {
+    if (!billingEnabled) return;
+    fetch(getApiUrl('/api/config')).then((r) => r.json())
+      .then((c) => setByokWeb(!!c.byokWeb)).catch(() => {});
+  }, [billingEnabled]);
+
   const [uploadUserId, setUploadUserId] = useState(() => localStorage.getItem('uploadUserId') || '');
   const [userProfiles, setUserProfiles] = useState([]); // List of {username, connected: []}
   // Post-generation social nudge: shown at the results peak until the user
@@ -764,6 +782,7 @@ function App() {
     // Encrypt Gemini Key too for consistency if desired, but user asked specifically about Social integration not saving well.
     // For now keeping gemini plain for compatibility unless requested.
     if (apiKey) localStorage.setItem('gemini_key', apiKey);
+    else localStorage.removeItem('gemini_key');
   }, [apiKey]);
 
   useEffect(() => {
@@ -909,7 +928,8 @@ function App() {
     }
   };
 
-  // Hosted is paid-only (no BYOK core). Self-host uses BYOK keys.
+  // Hosted always needs a plan (byokWeb only lets an entitled user swap in
+  // their own Gemini key). Self-host uses BYOK keys.
   // `keysMissing` now means "self-host BYOK keys missing" — it never fires on hosted.
   // A self-hosted server running the moment picker on a local LLM
   // (LLM_BASE_URL) does not need a Gemini key for the core pipeline.
@@ -1157,6 +1177,10 @@ function App() {
       // BYOK sends the Gemini header; managed users rely on the bearer token
       // that apiFetch attaches automatically.
       const headers = apiKey ? { 'X-Gemini-Key': apiKey } : {};
+      if (twitch.id && twitch.secret) {
+        headers['X-Twitch-Client-Id'] = twitch.id;
+        headers['X-Twitch-Client-Secret'] = twitch.secret;
+      }
 
       // Advanced generation controls: only sent when the user set them, so the
       // default request stays byte-identical to the pre-feature one.
@@ -1707,6 +1731,7 @@ function App() {
                   how-to lives here; cloud users get it (with OAuth) in Account. */}
               {!billingEnabled && <div className="mb-6"><McpConnectCard cloud={false} /></div>}
               {isManaged ? (
+                <>
                 <div className="card p-6 mb-2">
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-3">
@@ -1731,6 +1756,14 @@ function App() {
                     </button>
                   </div>
                 </div>
+                {byokWeb && (
+                  <div className="mt-6">
+                    <KeyInput onKeySet={setApiKey} savedKey={apiKey}
+                      note="Optional: jobs use your own Gemini key instead of the included one. Minutes are still counted."
+                      twitchId={twitch.id} twitchSecret={twitch.secret} onTwitchSet={saveTwitch} />
+                  </div>
+                )}
+                </>
               ) : billingEnabled ? (
                 <div className="card p-6 mb-2">
                   <div className="flex items-center justify-between mb-3">
@@ -1751,7 +1784,8 @@ function App() {
                 </div>
               ) : (
                 <>
-              <KeyInput onKeySet={setApiKey} savedKey={apiKey} />
+              <KeyInput onKeySet={setApiKey} savedKey={apiKey}
+                twitchId={twitch.id} twitchSecret={twitch.secret} onTwitchSet={saveTwitch} />
 
               <div className="card p-4 sm:p-6 mt-8">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-4">

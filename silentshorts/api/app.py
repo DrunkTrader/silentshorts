@@ -36,6 +36,7 @@ from silentshorts.layouts import slot_split
 from silentshorts.layouts import layout_ranges
 from silentshorts.render import watermarked
 from silentshorts.api import media_auth
+from silentshorts import features
 from silentshorts.pipeline.jsonfile import write_json_atomic
 from silentshorts.paths import PROJECT_ROOT
 
@@ -174,19 +175,37 @@ async def _user_from_request(request: Request):
     return await get_current_user_optional(request)
 
 
+_USER_SECRET_RE = re.compile(r"[\x21-\x7e]{8,256}")
+
+
+def _user_secret(request: Request, header: str) -> Optional[str]:
+    """A caller-supplied key from ``header`` if it is shaped like one, else None.
+    Never echoed: the value only ever reaches a job's env or a provider call."""
+    value = (request.headers.get(header) or "").strip()
+    return value if _USER_SECRET_RE.fullmatch(value) else None
+
+
+def _byok_headers_allowed() -> bool:
+    """Self-host always takes per-request keys; Cloud only with ``byok_web``."""
+    return not BILLING_ENABLED or features.enabled("byok_web")
+
+
 async def resolve_gemini(request: Request) -> Optional[str]:
     """Resolve the Gemini API key for a request.
 
-    Cloud (hosted) is PAID-ONLY: there is no BYOK for the core pipeline, so the
-    ``X-Gemini-Key`` header is ignored — an entitled user (active plan or trial)
-    gets the managed server key, everyone else gets ``None`` (→ 402, start trial).
+    Cloud (hosted) is PAID-ONLY: an entitled user (active plan or trial) gets
+    the managed server key, everyone else gets ``None`` (→ 402, start trial).
+    With the ``byok_web`` feature on, an entitled user's own ``X-Gemini-Key``
+    replaces the managed key; the entitlement gate and metering stay as they
+    are, so the header never buys access by itself.
     Self-host keeps BYOK: header wins, else the env fallback.
     """
     if BILLING_ENABLED:
         user = await _user_from_request(request)
-        if managed_keys.has_active_entitlement(user):
-            return managed_keys.gemini_key()
-        return None
+        if not managed_keys.has_active_entitlement(user):
+            return None
+        own = _user_secret(request, "X-Gemini-Key") if features.enabled("byok_web") else None
+        return own or managed_keys.gemini_key()
     header = request.headers.get("X-Gemini-Key")
     if header:
         return header
@@ -567,10 +586,10 @@ async def reserve_process_minutes(request, url, input_path, job_id, max_minutes=
     duration, enforces the per-user concurrent-job limit, and reserves minutes —
     raising 402 (quota) or 429 (too many jobs) as needed.
 
-    NOTE: in cloud mode ``resolve_gemini`` ignores ``X-Gemini-Key`` (paid-only,
-    no BYOK), so we must NOT skip metering just because that header is present —
-    otherwise a client could send a dummy header and run unlimited managed jobs
-    on the operator's key for free. Only skip metering when billing is off.
+    NOTE: in cloud mode ``X-Gemini-Key`` only swaps the key of an entitled
+    user (``byok_web``), so we must NOT skip metering just because that header
+    is present — otherwise a client could send a dummy header and run
+    unlimited jobs on our compute for free. Only skip metering when billing is off.
     """
     if not BILLING_ENABLED:
         return None, 2, None, None, None
@@ -1749,6 +1768,8 @@ def _resume_interrupted_jobs() -> set:
 
         # Rebuild env from scratch — the manifest holds no secrets. Managed
         # (cloud) jobs get the server key; self-host falls back to its env key.
+        # A user's own keys (byok_web, Twitch headers) are never persisted, so
+        # a resumed BYOK job finishes on the managed key and the env's Twitch app.
         env = child_env()
         try:
             from silentshorts.cloud import proxy_ledger as _pl
@@ -3197,7 +3218,10 @@ class ProcessRequest(BaseModel):
 _CREDENTIAL_URL_RE = re.compile(r'(\w+://)[^:/@\s]+:[^@/\s]+@')
 
 
-def _scrub_secrets(line: str) -> str:
+def _scrub_secrets(line: str, secrets=()) -> str:
+    """Mask proxy credentials and the given exact values (a job's user keys)."""
+    for s in secrets:
+        line = line.replace(s, "***")
     return _CREDENTIAL_URL_RE.sub(r'\1***:***@', line)
 
 
@@ -3269,9 +3293,13 @@ def _visible_logs(logs):
 
 def enqueue_output(out, job_id):
     """Reads output from a subprocess and appends it to jobs logs."""
+    # The user's own keys sit in the job env; a child that prints one (an SDK
+    # error echoing a request) must not put it in the log, the server output
+    # or the webhook error text built from the log.
+    secrets = (jobs.get(job_id) or {}).get('user_secrets', ())
     try:
         for line in iter(out.readline, b''):
-            decoded_line = _scrub_secrets(line.decode('utf-8', errors='replace').strip())
+            decoded_line = _scrub_secrets(line.decode('utf-8', errors='replace').strip(), secrets)
             if decoded_line:
                 # Internal marker from main.py's downloader, not a log line.
                 # Internal marker: a clip finished its whole chain and this is
@@ -3723,6 +3751,9 @@ async def get_config():
         # Self-host only: tells the dashboard the Gemini key is optional
         # because the moment picker runs on an OpenAI-compatible server.
         "localLlm": None if BILLING_ENABLED else llm_backend.describe(),
+        # Cloud: an entitled user may run jobs on their own Gemini key and
+        # Twitch app (minutes are still counted).
+        "byokWeb": bool(BILLING_ENABLED and features.enabled("byok_web")),
     }
 
 async def _probe_youtube_quality(url: str) -> dict:
@@ -4231,6 +4262,16 @@ async def process_endpoint(
         env["GEMINI_API_KEY"] = api_key # Override with key from request
     else:
         env.pop("GEMINI_API_KEY", None)  # local-LLM job: main.py must not find a stale key
+    # Keys the caller supplied: they travel to the child in env only (never
+    # argv, the manifest or .owner) and are masked in the job's log.
+    user_secrets = [k for k in (_user_secret(request, "X-Gemini-Key"),)
+                    if k and k == (api_key or "").strip()]
+    if _byok_headers_allowed():
+        twitch_id = _user_secret(request, "X-Twitch-Client-Id")
+        twitch_secret = _user_secret(request, "X-Twitch-Client-Secret")
+        if twitch_id and twitch_secret:
+            env["TWITCH_CLIENT_ID"], env["TWITCH_CLIENT_SECRET"] = twitch_id, twitch_secret
+            user_secrets += [twitch_id, twitch_secret]
     # The stdio fix above only covers this process. main.py prints an emoji on
     # its first line and configures nothing, so on a cp1252 console the child
     # still dies before it renders anything -- the server starts and every job
@@ -4456,6 +4497,7 @@ async def process_endpoint(
         'logs': _TimedLog([f"Job {job_id} queued."]),
         'cmd': cmd,
         'env': env,
+        'user_secrets': tuple(user_secrets),
         'output_dir': job_output_dir,
         'attestation': attestation,
         'user_id': user_id,

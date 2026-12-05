@@ -30,13 +30,21 @@ def test_blank_allowed_origins_falls_back_to_the_default():
         app_module._SELF_HOST_CORS_ORIGINS
 
 
-def _preflight(origin):
+def _preflight(origin, **extra):
     async def _do():
         transport = httpx.ASGITransport(app=app_module.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
             return await c.options("/api/config", headers={
-                "Origin": origin, "Access-Control-Request-Method": "GET"})
+                "Origin": origin, "Access-Control-Request-Method": "GET", **extra})
     return asyncio.run(_do())
+
+
+def test_the_dashboard_may_send_every_byok_key_header():
+    wanted = "x-gemini-key,x-twitch-client-id,x-twitch-client-secret"
+    r = _preflight("http://localhost:5175", **{"Access-Control-Request-Headers": wanted})
+    assert r.status_code == 200
+    allowed = r.headers.get("access-control-allow-headers", "").lower()
+    assert all(h in allowed for h in wanted.split(","))
 
 
 def test_a_foreign_site_gets_no_cors_grant_from_the_running_app():
