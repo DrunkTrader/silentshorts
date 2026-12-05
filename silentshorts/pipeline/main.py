@@ -14,6 +14,7 @@ from scenedetect.detectors import ContentDetector
 from ultralytics import YOLO
 import torch
 import os
+import tempfile
 import math
 import numpy as np
 from tqdm import tqdm
@@ -32,6 +33,9 @@ from silentshorts.selection import llm_backend, language_notes
 from silentshorts.render import hinglish
 from silentshorts.selection import twitch_signals
 from silentshorts.selection import heatmap_signals
+from silentshorts import features
+from silentshorts.render import profanity
+from silentshorts.selection import channel_signal, extra_signals, game_pin
 from silentshorts.selection import silent_copy
 from silentshorts.selection import silent_signals
 from silentshorts.selection.clip_selection import (build_timeline_windows, silent_stretches, build_transcript_windows, build_window_payload,
@@ -1414,6 +1418,7 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
         style = _subs.auto_caption_style(os.environ.get("AUTO_CAPTION_PRESET"))
         # Hindi, Hinglish script: Roman words, same timings (the saved transcript stays Devanagari).
         transcript = hinglish.for_captions(transcript, os.environ.get("HINDI_SCRIPT"))
+        transcript = features.run("profanity_mask", _mask_captions, transcript, default=transcript)
         output_dir = os.path.dirname(clip_path)
         stem = os.path.basename(clip_path)
         generation_id = int(time.time())
@@ -2184,7 +2189,7 @@ def score_batch_size():
 
 
 def get_viral_clips(transcript_result, video_duration, viewer_clips=None, replay_heat=None,
-                    silent=None):
+                    silent=None, moments=None):
     """Two-pass clip selection: score transcript windows, then detail the best.
 
     Windowing gives even coverage on long videos (a single call over the whole
@@ -2224,6 +2229,15 @@ def get_viral_clips(transcript_result, video_duration, viewer_clips=None, replay
         client = genai.Client(api_key=api_key)
         model_name = os.environ.get("GEMINI_MODEL") or 'gemini-3.1-flash-lite'
     print(f"\U0001f916  Model: {model_name} | language: {language}")
+
+    # Optional prompt rules: the game name the user gave, and what already
+    # works on their channel. Each is switchable and best effort.
+    def _channel_rule():
+        url = os.environ.get("CHANNEL_URL", "").strip()
+        return channel_signal.prompt_rule(channel_signal.fetch_channel_context(url)) if url else ""
+    rules = "\n".join(r for r in (
+        features.run("game_pin", game_pin.prompt_rule, os.environ.get("GAME_NAME", ""), default=""),
+        features.run("channel_scoring", _channel_rule, default="")) if r)
 
     # Full word list — ground truth for snapping cut points.
     words = []
@@ -2288,7 +2302,14 @@ def get_viral_clips(transcript_result, video_duration, viewer_clips=None, replay
         def _score_prompt(ws):
             return language_notes.add(gemini_worker.SCORE_PROMPT_TEMPLATE.format(
                 video_duration=video_duration, language=language,
-                windows_json=json.dumps(_payload(ws), ensure_ascii=False)), language, script)
+                windows_json=json.dumps(_payload(ws), ensure_ascii=False)), language, script) + (
+                    "\n\n" + rules if rules else "")
+
+        # Loud-voice and chat-spike moments (optional, computed upstream).
+        moments = moments or {}
+        extra = extra_signals.window_extra(windows, moments.get("shouts") or (), moments.get("chat") or ())
+        if extra:
+            print(f"   📣 Shout/chat signals touch {len(extra)} of {len(windows)} window(s).")
 
         for batch in score_batches(windows, SCORE_BATCH):
             scored.extend(_run_stage_split(
@@ -2298,7 +2319,7 @@ def get_viral_clips(transcript_result, video_duration, viewer_clips=None, replay
         # Shortlist the top windows; scale with duration so long videos surface
         # more candidates without exploding the detail call.
         by_score = sorted(scored, key=lambda w: w.get("score", 0), reverse=True)
-        scored = heatmap_signals.rank_scored(scored, replay, len(windows))
+        scored = extra_signals.rank(scored, replay, len(windows), extra)
         if [w.get("id") for w in scored[:target]] != [w.get("id") for w in by_score[:target]]:
             print(f"   🔥 Replay heat reordered the shortlist: "
                   f"{[w.get('id') for w in by_score[:target]]} -> {[w.get('id') for w in scored[:target]]}")
@@ -2344,7 +2365,7 @@ def get_viral_clips(transcript_result, video_duration, viewer_clips=None, replay
                     min_clips=lo, max_clips=hi,
                     min_secs=min_secs, max_secs=max_secs,
                     windows_json=json.dumps(_payload(ws), ensure_ascii=False)),
-                    language, script, copy=True)
+                    language, script, copy=True) + ("\n\n" + rules if rules else "")
             return build
 
         # Neighbouring shortlisted windows become one detail window, so a moment
@@ -2533,8 +2554,39 @@ def silent_context(audio, meta=None):
     return {"audio": audio, **{k: v for k, v in (meta or {}).items() if v and k in ("title", "chapters")}}
 
 
+def _mask_captions(transcript):
+    """The transcript with swear words starred in the words and the segment text (timings untouched)."""
+    segments = []
+    for seg in transcript.get("segments") or []:
+        words = profanity.mask_words(seg.get("words") or [])
+        text = " ".join((w.get("word") or "").strip() for w in words) if words else seg.get("text")
+        segments.append({**seg, "words": words, "text": text})
+    return {**transcript, "segments": segments}
+
+
+def _flat_words(transcript):
+    return [{"word": w.get("word", ""), "start": w["start"], "end": w["end"]}
+            for seg in transcript.get("segments") or [] for w in seg.get("words") or []
+            if "start" in w and "end" in w]
+
+
+def _pin_game(clips):
+    """Rewrite wrong sibling-game names in the copy to the game the user named."""
+    game = os.environ.get("GAME_NAME", "").strip()
+    if not game or not isinstance(clips, dict):
+        return clips
+
+    def _fix():
+        for s in clips.get("shorts") or []:
+            for f in language_notes.COPY_FIELDS:
+                if isinstance(s.get(f), str):
+                    s[f] = game_pin.fix_title(s[f], game)
+        return clips
+    return features.run("game_pin", _fix, default=clips)
+
+
 def select_clips(transcript, duration, video, viewer_clips=None, replay_heat=None,
-                 silent=None, fetch_full=None):
+                 silent=None, fetch_full=None, moments=None):
     """Pick the clips of one job. Returns ``(clips_data, video, title, vision)``;
     ``video``/``title`` are None unless ``fetch_full`` ran (range jobs).
 
@@ -2545,8 +2597,8 @@ def select_clips(transcript, duration, video, viewer_clips=None, replay_heat=Non
     and a full video (``fetch_full``, a logged legacy download for range jobs).
     """
     if transcript is not None:
-        clips = get_viral_clips(transcript, duration, viewer_clips=viewer_clips,
-                                replay_heat=replay_heat, silent=silent)
+        clips = _pin_game(get_viral_clips(transcript, duration, viewer_clips=viewer_clips,
+                                          replay_heat=replay_heat, silent=silent, moments=moments))
         if clips or not speech_is_sparse(transcript, duration):
             return clips, None, None, False
         print("🔇 Too little speech and no usable audio or heat signal in the silent stretches.")
@@ -2831,6 +2883,10 @@ if __name__ == '__main__':
     viewer_clips = []
     if args.url and not args.skip_analysis:
         viewer_clips = twitch_signals.viewer_clips_for_job(args.url, 0)
+    # Chat replay for a past YouTube stream: slow, so it downloads in the
+    # background while the video does and is read just before the pick.
+    chat_future = (None if args.skip_analysis
+                   else extra_signals.start_chat_fetch(args.url, os.path.join(tempfile.gettempdir(), "chat_work")))
 
     # 1. Get Input Video
     source_pieces_used = []
@@ -3091,10 +3147,16 @@ if __name__ == '__main__':
         else:
             def _fetch_full():
                 return download_youtube_video(args.url, output_dir)
+            moments = {}
+            if transcript is not None:
+                moments = {
+                    "shouts": extra_signals.shouts_from_media(input_video, _flat_words(transcript)),
+                    "chat": extra_signals.chat_moments(
+                        chat_future, float(os.environ.get("SOURCE_START_SECONDS", "0") or 0))}
             with timing.step("select_clips"):
                 clips_data, _full_video, _full_title, vision = select_clips(
                     transcript, duration, input_video, viewer_clips=viewer_clips,
-                    replay_heat=replay_heat,
+                    replay_heat=replay_heat, moments=moments,
                     silent={"audio": input_video, "title": source_meta.get('title') or video_title,
                             "chapters": source_meta.get('chapters')}
                     if transcript is not None else None,

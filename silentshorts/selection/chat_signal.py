@@ -146,16 +146,26 @@ def _line_messages(replay) -> List[dict]:
     return out
 
 
-def fetch_live_chat(url, workdir, allow_paid=False) -> List[dict]:
+def _is_youtube(url):
+    from urllib.parse import urlparse
+    host = (urlparse(url or "").hostname or "").lower()
+    return host in ("youtu.be", "youtube.com") or host.endswith(".youtube.com")
+
+
+def _free_routes(direct_first, statics):
+    """Direct, then the static pool (``None`` = no proxy). Never the paid per-GB
+    proxy: a long replay is thousands of requests whose bytes nothing records in
+    the ledger, and the pipeline child may not import ``cloud`` (server secrets)."""
+    return ([None] if direct_first or not statics else []) + list(statics)
+
+
+def fetch_live_chat(url, workdir) -> List[dict]:
     """The chat replay of a past YouTube stream, ``[{"t_seconds", "text"}]``.
 
-    Same routes as the metering probe (``plan_probe_proxies``): direct when
-    allowed, the static pool, and the per-GB proxy only with ``allow_paid``
-    and only after a free route failed for a reason another IP can fix. Off
-    by default: a long replay is thousands of requests whose bytes nothing
-    records in the proxy ledger. Each route tries the account cookies first,
-    then anonymous. ``[]`` on any failure. The replay (~1.4 MB a stream
-    minute) lands in a fresh folder under ``workdir`` that is removed after.
+    Routes: direct when allowed, then the static pool, same order as the
+    downloads. Each route tries the account cookies first, then anonymous.
+    ``[]`` on any failure. The replay (~1.4 MB a stream minute) lands in a
+    fresh folder under ``workdir`` that is removed after.
     """
     ck_path = out_dir = None
     try:
@@ -166,13 +176,11 @@ def fetch_live_chat(url, workdir, allow_paid=False) -> List[dict]:
         import yt_dlp
 
         from silentshorts.api.security_utils import assert_public_url
-        from silentshorts.cloud.metering import (is_youtube_url, plan_probe_proxies,
-                                                 static_failure_warrants_paid)
         from silentshorts.pipeline import ssrf_guard
         from silentshorts.pipeline.yt_clients import (fallback_extractor_args, hd_extractor_args,
                                                       js_runtimes, youtube_non_video_reason)
         assert_public_url(url)
-        if not is_youtube_url(url) or youtube_non_video_reason(url):
+        if not _is_youtube(url) or youtube_non_video_reason(url):
             return []
         os.makedirs(workdir, exist_ok=True)
         out_dir = tempfile.mkdtemp(prefix="chat_", dir=workdir)
@@ -186,8 +194,7 @@ def fetch_live_chat(url, workdir, allow_paid=False) -> List[dict]:
         if statics:
             k = random.randrange(len(statics))
             statics = statics[k:] + statics[:k]
-        paid = os.environ.get("PROXY_URL", "").strip() if allow_paid else ""
-        proxies = plan_probe_proxies(os.environ.get("DIRECT_FIRST", "").strip() == "1", statics, paid)
+        proxies = _free_routes(os.environ.get("DIRECT_FIRST", "").strip() == "1", statics)
 
         if os.environ.get("YOUTUBE_COOKIES"):
             # The system temp dir, like the metering probe: never a job dir that gets served.
@@ -204,8 +211,6 @@ def fetch_live_chat(url, workdir, allow_paid=False) -> List[dict]:
         js = js_runtimes()
         free_errors = []
         for proxy in proxies:
-            if paid and proxy == paid and not any(static_failure_warrants_paid(e) for e in free_errors):
-                break
             for extractor_args, use_cookies in strategies:
                 opts = {"skip_download": True, "writesubtitles": True, "subtitleslangs": ["live_chat"],
                         "noplaylist": True, "cachedir": False,

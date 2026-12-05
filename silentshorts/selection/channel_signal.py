@@ -38,13 +38,13 @@ def channel_shorts_url(url):
 
 def _list_shorts(url: str, limit: int) -> list:
     import yt_dlp
-    from silentshorts.cloud.metering import plan_probe_proxies
     from silentshorts.pipeline import ssrf_guard
 
     statics = [p.strip() for p in os.environ.get("STATIC_PROXY_URLS", "").split(",") if p.strip()]
     random.shuffle(statics)
-    # paid="": a prompt hint never spends per-GB proxy bytes (like the free tools).
-    routes = plan_probe_proxies(os.environ.get("DIRECT_FIRST", "").strip() == "1", statics, "")
+    # Direct, then statics. Never the paid per-GB proxy for a prompt hint, and the
+    # pipeline child may not import cloud/ (server secrets).
+    routes = ([None] if os.environ.get("DIRECT_FIRST", "").strip() == "1" or not statics else []) + statics
     err = None
     for proxy in routes:
         opts = {"extract_flat": True, "playlistend": limit, "skip_download": True,

@@ -1965,13 +1965,16 @@ def _mark_pruned_clips(job_id, result):
     return out
 
 
+LIVE_RAW_DIRNAME = "live_raw"  # silentshorts/live keeps raw replays here; never a job dir
+
+
 def _sweep_expired_job_dirs(now):
     """Drop job dirs older than JOB_RETENTION_SECONDS, except live jobs; a job
     with an active keep is pruned to its kept clips instead."""
     for job_id in os.listdir(OUTPUT_DIR):
         # Not a job: the thumbnails dir backs a StaticFiles mount, so
         # deleting it would 500 every /thumbnails request until reboot.
-        if job_id == os.path.basename(THUMBNAILS_DIR):
+        if job_id in (os.path.basename(THUMBNAILS_DIR), LIVE_RAW_DIRNAME):
             continue
         job_path = os.path.join(OUTPUT_DIR, job_id)
         if not os.path.isdir(job_path):
@@ -2042,13 +2045,14 @@ def _enforce_output_size_cap():
     cap = OUTPUT_MAX_GB * 1024 ** 3
     if cap <= 0:
         return
-    used = _dir_size(OUTPUT_DIR)
+    # live_raw is the live watcher's own store with its own LIVE_RAW_DAYS pruning.
+    used = _dir_size(OUTPUT_DIR) - _dir_size(os.path.join(OUTPUT_DIR, LIVE_RAW_DIRNAME))
     if used <= cap:
         return
     thumbs = os.path.basename(THUMBNAILS_DIR)
     candidates = []
     for job_id in os.listdir(OUTPUT_DIR):
-        if job_id == thumbs:
+        if job_id in (thumbs, LIVE_RAW_DIRNAME):
             continue
         p = os.path.join(OUTPUT_DIR, job_id)
         if os.path.isdir(p) and not _job_is_active(job_id):

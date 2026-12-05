@@ -169,7 +169,7 @@ def test_fetch_never_raises_and_skips_non_youtube(fake_ydl, tmp_path):
     assert fake_ydl["calls"] == []
 
 
-def test_fetch_routes_free_first_and_paid_only_when_allowed_and_warranted(fake_ydl, tmp_path, monkeypatch):
+def test_fetch_uses_free_routes_only_and_never_the_paid_proxy(fake_ydl, tmp_path, monkeypatch):
     monkeypatch.setenv("STATIC_PROXY_URLS", "http://static.invalid:1")
     monkeypatch.setenv("PROXY_URL", "http://paid.invalid:1")
     monkeypatch.setenv("YOUTUBE_COOKIES", "# Netscape HTTP Cookie File\n")
@@ -184,11 +184,6 @@ def test_fetch_routes_free_first_and_paid_only_when_allowed_and_warranted(fake_y
 
     fake_ydl["fail"] = "Sign in to confirm you're not a bot"
     cs.fetch_live_chat(URL, str(tmp_path))
-    assert routes() == [("http://static.invalid:1", True)]  # paid is off by default
-    cs.fetch_live_chat(URL, str(tmp_path), allow_paid=True)
-    assert routes() == [("http://static.invalid:1", True), ("http://paid.invalid:1", True)]
-    fake_ydl["fail"] = "Private video"  # the same on every IP: never worth paying for
-    cs.fetch_live_chat(URL, str(tmp_path), allow_paid=True)
-    assert routes() == [("http://static.invalid:1", True)]
+    assert routes() == [("http://static.invalid:1", True)]  # paid proxy is never used
     assert cookie_copies and not any(os.path.exists(c) for c in cookie_copies)
     assert not any(os.path.dirname(c) == str(tmp_path) for c in cookie_copies)  # never in the job dir
