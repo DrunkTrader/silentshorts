@@ -35,6 +35,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
+from silentshorts import features
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile
@@ -305,6 +306,18 @@ async def youtube_upload_endpoint(request: Request):
         if size > MAX_BYTES:
             return _fail(413, f"video too large (max {MAX_BYTES // (1024 * 1024)} MB)")
         description = _clean(str(form.get("description") or ""))[:DESCRIPTION_CHARS]
+        # Optional clip score (0-100): below the floor or past the daily cap it is not
+        # uploaded, and the caller keeps it for review. No score sent = no gate.
+        score = form.get("score")
+        if score not in (None, "") and features.enabled("upload_gate"):
+            from silentshorts.integrations import upload_gate
+            try:
+                score = float(score)
+            except ValueError:
+                return _fail(400, "score must be a number")
+            ok, why = upload_gate.should_upload(score, uploaded_today=upload_gate.uploads_in_last_24h())
+            if not ok:
+                return {"ok": True, "skipped": why}
         try:
             async with client_factory() as client:
                 res = await upload_video(client, video.file, size, title=_clean(title),
@@ -312,6 +325,9 @@ async def youtube_upload_endpoint(request: Request):
                                          tags=_tags(str(form.get("tags") or "")), privacy=privacy)
         except UploadError as e:
             return _fail(503 if str(e) == NOT_CONNECTED else 502, str(e))
+        if features.enabled("upload_gate"):
+            from silentshorts.integrations import upload_gate
+            upload_gate.record_upload()
         log.info("youtube upload done: video %s, privacy %s", res["video_id"], res["privacy"])
         url = res["youtube_url"]
         if res["forced_private"]:

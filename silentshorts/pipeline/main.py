@@ -1517,7 +1517,7 @@ def auto_hook_clip(clip_path, clip, captions=None, mark=False):
     the served ``wm_`` copy of the captioned file, so mark_delivery finds it
     made instead of decoding the captioned file again for its own pass."""
     text = (clip.get('viral_hook_text') or '').strip()
-    if not text:
+    if not text or not features.enabled("hook_overlay"):
         return None
     style = os.environ.get("AUTO_HOOK_STYLE", "pill")
     try:

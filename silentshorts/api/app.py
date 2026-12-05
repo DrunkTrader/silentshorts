@@ -2856,9 +2856,11 @@ async def lifespan(app: FastAPI):
         cloud.videos.register_local_unmark(_unmark_local_job)
         # Autopilot: watch connected YouTube channels for new videos. Paused
         # while this instance drains so only the new container submits jobs.
-        cloud.autopilot.start(app, is_active=lambda: not _draining)
+        if features.enabled("autopilot"):
+            cloud.autopilot.start(app, is_active=lambda: not _draining)
         # Welcome / first-clip / win-back emails (cloud/lifecycle.py).
-        cloud.lifecycle.start(is_active=lambda: not _draining)
+        if features.enabled("lifecycle_emails"):
+            cloud.lifecycle.start(is_active=lambda: not _draining)
         # Nag on Telegram while the residential proxy is down/out of credits —
         # a single job-failure alert is easy to miss and ingest stays broken
         # until someone tops the balance up.
@@ -2867,7 +2869,7 @@ async def lifespan(app: FastAPI):
         # Videos dropped in the import folder join the self-host library.
         asyncio.create_task(_slot_import_folder(*_slot_dirs_for(None)[:2]))
     bot_task = None
-    if not BILLING_ENABLED and os.environ.get("TELEGRAM_INTAKE_TOKEN"):
+    if not BILLING_ENABLED and os.environ.get("TELEGRAM_INTAKE_TOKEN") and features.enabled("telegram"):
         # Self-host intake bot: polls Telegram, talks to this API over loopback.
         from silentshorts.integrations import telegram_bot
         bot_task = asyncio.create_task(
@@ -2896,7 +2898,8 @@ app.include_router(_free_tools.router)
 # Built-in receiver for the intake bot's YouTube upload webhook (self-host only;
 # 404 without N8N_WEBHOOK_SECRET or with billing). See docs/youtube-upload.md.
 from silentshorts.integrations import youtube_upload as _youtube_upload
-app.include_router(_youtube_upload.router)
+if features.enabled("youtube_upload"):
+    app.include_router(_youtube_upload.router)
 
 # Browser origins that may call the API directly. The dashboard normally does
 # not need this: it uses relative URLs through the Vite/nginx proxy, which is
@@ -2998,6 +3001,14 @@ def _require_job_id(job_id) -> None:
     a probe learns nothing."""
     if not _is_uuid_id(job_id):
         raise HTTPException(status_code=404, detail="Not found")
+
+
+def _feature_on(name):
+    """A route dependency: 503 with a plain message while the feature is switched off."""
+    def check():
+        if not features.enabled(name):
+            raise HTTPException(503, f"{name} is turned off on this server")
+    return check
 
 
 def valid_job_id(job_id: str) -> None:
@@ -3515,7 +3526,7 @@ async def run_job(job_id, job_data):
             
             # Self-host: silent AWS S3 backup. Cloud mode stores to R2 instead
             # (see _archive_managed_job), so skip the redundant/paid AWS upload.
-            if not BILLING_ENABLED:
+            if not BILLING_ENABLED and features.enabled("s3_backup"):
                 loop = asyncio.get_event_loop()
                 loop.run_in_executor(None, upload_job_artifacts, output_dir, job_id)
             
@@ -7110,7 +7121,7 @@ async def get_languages():
     """Return supported languages for translation."""
     return {"languages": get_supported_languages()}
 
-@app.post("/api/translate")
+@app.post("/api/translate", dependencies=[Depends(_feature_on("dubbing"))])
 async def translate_clip(
     req: TranslateRequest,
     request: Request,
@@ -7302,7 +7313,7 @@ async def _check_social_post_rate(request):
     times.append(now)
 
 
-@app.post("/api/social/post")
+@app.post("/api/social/post", dependencies=[Depends(_feature_on("social_post"))])
 async def post_to_socials(req: SocialPostRequest, request: Request):
     await _ensure_job_files(req.job_id, request)
     if req.job_id not in jobs:
