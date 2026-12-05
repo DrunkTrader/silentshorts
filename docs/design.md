@@ -148,6 +148,27 @@ utility). Radii: `--radius-card: 10px` (rounded-card), `--radius-input: 8px`
   which keeps its scanner HUD but re-tinted to brass/ink tokens.
 - Legal is typography-only.
 
+## Studio surface (the signed-in app workspace)
+
+The app (`#app`) is a dark creator studio. `App.jsx` sets
+`html[data-surface="studio"]` while it is mounted (modals portalled to
+`<body>` follow); every studio override in `tokens.css` and `index.css` hangs
+off that attribute, so the landing, pricing and account pages are untouched.
+
+- Theme: dark unless `os_theme` says light (`lib/theme.js` and the pre-paint
+  script in `index.html`); other pages still follow the OS.
+- Surfaces: neutral graphite (`paper` canvas, `paper2` panels and sidebar,
+  `paper3` hover and selected), so the 9:16 previews are the brightest thing
+  on screen.
+- One accent, the brand ember: it fills `.btn-primary`, marks the current
+  nav item's icon, the selected option (`SegmentedControl` `.segment`) and
+  focus.
+- Type: headings use Geist 600 (`--font-display` is remapped), no serif.
+- Shape: controls 8px (`--radius-btn`, `--radius-input`), panels 12px
+  (`--radius-card`), status chips stay pills.
+- Layout: header names the current section, so page headings carry no
+  numbered eyebrow. Clips sit on the canvas, not in a card of cards.
+
 ## Hard bans (Lumen)
 
 No italics anywhere. No gradient text. No gradient buttons. No backdrop-blur.

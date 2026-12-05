@@ -7,8 +7,12 @@ export default function ThemeToggle({ className = '' }) {
   const [theme, setLocal] = useState(() => document.documentElement.dataset.theme || currentTheme());
   useEffect(() => {
     const stop = watchSystemTheme();
-    const obs = new MutationObserver(() => setLocal(document.documentElement.dataset.theme));
+    const sync = () => setLocal(document.documentElement.dataset.theme);
+    const obs = new MutationObserver(sync);
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    // The app's studio surface can switch the theme in a layout effect that
+    // runs before this observer exists (landing <-> #app): read it once now.
+    sync();
     return () => { stop(); obs.disconnect(); };
   }, []);
   const dark = theme === 'dark';

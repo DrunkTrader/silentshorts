@@ -34,6 +34,7 @@ import ProfileMenu from './components/ProfileMenu';
 import Chip from './components/ui/Chip';
 import Button from './components/ui/Button';
 import ThemeToggle from './components/ui/ThemeToggle';
+import { applyTheme, currentTheme } from './lib/theme';
 import Modal from './components/ui/Modal';
 import { trapTab } from './lib/trapTab';
 import { useAuth } from './contexts/AuthContext';
@@ -276,6 +277,15 @@ const pollJob = async (jobId) => {
 };
 
 function App() {
+  // The workspace is the "studio" surface (tokens.css): marked on <html> so
+  // portalled modals follow, and dark unless the user picked light. Leaving
+  // for the landing hands the theme back to its own rule.
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.dataset.surface = 'studio';
+    applyTheme(currentTheme());
+    return () => { delete root.dataset.surface; applyTheme(currentTheme()); };
+  }, []);
   // Cloud auth/billing session (inert when billing is disabled).
   const { billingEnabled, isManaged, isSignedIn, me, plan, refreshMe, jobRetentionSeconds, localLlm, loading: authLoading } = useAuth();
   const [showLogin, setShowLogin] = useState(false);
@@ -1424,15 +1434,15 @@ function App() {
   // Desktop rail: icon-only from md, labelled from lg. Below md it is gone
   // entirely — an unlabelled 80px rail ate a fifth of a phone screen.
   const Sidebar = () => (
-    <aside aria-label="Sidebar" className="hidden md:flex w-16 lg:w-56 bg-paper2 border-r border-rule flex-col h-full shrink-0 transition-[width] duration-200 ease-out">
-      <a href="#app" onClick={() => goToTab('dashboard')} className="h-14 px-4 lg:px-5 flex items-center justify-center lg:justify-start gap-3 shrink-0" title="silentshorts home" aria-label="silentshorts home">
-        <div className="w-8 h-8 bg-paper3 rounded-input flex items-center justify-center shrink-0 overflow-hidden border border-rule">
+    <aside aria-label="Sidebar" className="hidden md:flex w-16 lg:w-52 bg-paper2 border-r border-rule flex-col h-full shrink-0 transition-[width] duration-200 ease-out">
+      <a href="#app" onClick={() => goToTab('dashboard')} className="h-14 px-4 flex items-center justify-center lg:justify-start gap-2.5 shrink-0 border-b border-rule" title="silentshorts home" aria-label="silentshorts home">
+        <div className="w-7 h-7 bg-paper3 rounded-sm flex items-center justify-center shrink-0 overflow-hidden">
           <img src="/logo-silentshorts.png" alt="Logo" className="w-full h-full object-cover" />
         </div>
-        <span className="font-display lowercase text-lg text-ink hidden lg:block">silentshorts</span>
+        <span className="font-display lowercase text-[15px] tracking-tight text-ink hidden lg:block">silentshorts</span>
       </a>
 
-      <nav aria-label="Sections" className="flex-1 px-2.5 lg:px-3 py-2 space-y-0.5 overflow-y-auto custom-scrollbar">
+      <nav aria-label="Sections" className="flex-1 px-2.5 py-3 space-y-0.5 overflow-y-auto custom-scrollbar">
         {navItems.map((item) => {
           const NavIcon = item.icon;
           const isActive = activeTab === item.id;
@@ -1444,13 +1454,10 @@ function App() {
               title={tabLocked(item.id) ? 'Finish your first clips to unlock' : item.label}
               aria-current={isActive ? 'page' : undefined}
               disabled={tabLocked(item.id)}
-              className={`relative w-full flex items-center justify-center lg:justify-start gap-3 px-3 py-2.5 rounded-input transition-colors duration-150 ${isActive ? 'bg-paper3 text-ink' : 'text-muted hover:text-ink2 hover:bg-paper3/50'} ${tabLocked(item.id) ? 'opacity-40 cursor-not-allowed hover:bg-transparent hover:text-muted' : ''}`}
+              className={`relative w-full min-h-10 flex items-center justify-center lg:justify-start gap-2.5 px-2.5 py-2 rounded-input transition-colors duration-150 ${isActive ? 'bg-paper3 text-ink' : 'text-muted hover:text-ink hover:bg-paper3/60'} ${tabLocked(item.id) ? 'opacity-40 cursor-not-allowed hover:bg-transparent hover:text-muted' : ''}`}
             >
-              {isActive && (
-                <span className="absolute left-0 top-1.5 bottom-1.5 w-0.5 bg-brass rounded-full" aria-hidden="true" />
-              )}
-              <NavIcon size={18} className="shrink-0" />
-              <span className="text-sm sr-only lg:not-sr-only lg:block flex-1 text-left truncate">{item.label}</span>
+              <NavIcon size={18} className={`shrink-0 ${isActive ? 'text-brass' : ''}`} />
+              <span className={`text-[13px] sr-only lg:not-sr-only lg:block flex-1 text-left truncate ${isActive ? 'font-medium' : ''}`}>{item.label}</span>
               {tabLocked(item.id)
                 ? <Lock size={12} className="shrink-0 hidden lg:block" />
                 : item.byok ? <Chip className="hidden lg:inline-flex">BYOK</Chip>
@@ -1460,7 +1467,7 @@ function App() {
         })}
       </nav>
 
-      <div className="p-2.5 lg:p-3 border-t border-rule space-y-0.5">
+      <div className="p-2.5 border-t border-rule space-y-0.5">
         {NavFooterLinks({ collapsed: true })}
       </div>
     </aside>
@@ -1484,10 +1491,10 @@ function App() {
       <div className="relative w-[17rem] max-w-[82vw] h-full bg-paper2 border-r border-rule flex flex-col animate-slide-in-left">
         <div className="flex items-center justify-between px-5 h-14 border-b border-rule shrink-0">
           <a href="#app" className="flex items-center gap-2.5" onClick={() => goToTab('dashboard')}>
-            <div className="w-7 h-7 bg-paper3 rounded-input overflow-hidden border border-rule shrink-0">
+            <div className="w-7 h-7 bg-paper3 rounded-sm overflow-hidden shrink-0">
               <img src="/logo-silentshorts.png" alt="" className="w-full h-full object-cover" />
             </div>
-            <span className="font-display lowercase text-lg text-ink">silentshorts</span>
+            <span className="font-display lowercase text-[15px] tracking-tight text-ink">silentshorts</span>
           </a>
           <button
             onClick={() => setNavOpen(false)}
@@ -1511,11 +1518,8 @@ function App() {
                 title={tabLocked(item.id) ? 'Finish your first clips to unlock' : undefined}
                 className={`relative w-full flex items-center gap-3 px-3 py-3 rounded-input transition-colors ${isActive ? 'bg-paper3 text-ink' : 'text-muted active:bg-paper3/60'} ${tabLocked(item.id) ? 'opacity-40 cursor-not-allowed' : ''}`}
               >
-                {isActive && (
-                  <span className="absolute left-0 top-2 bottom-2 w-0.5 bg-brass rounded-full" aria-hidden="true" />
-                )}
                 <NavIcon size={18} className={`shrink-0 ${isActive ? 'text-brass' : ''}`} />
-                <span className="text-[0.95rem] flex-1 text-left truncate">{item.label}</span>
+                <span className={`text-[0.95rem] flex-1 text-left truncate ${isActive ? 'font-medium' : ''}`}>{item.label}</span>
                 {tabLocked(item.id)
                   ? <Lock size={12} className="shrink-0" />
                   : item.byok ? <Chip className="shrink-0">BYOK</Chip>
@@ -1592,10 +1596,11 @@ function App() {
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden relative">
         {/* Top Header */}
         <header className="h-14 border-b border-rule bg-paper flex items-center justify-between gap-2 px-3 sm:px-6 shrink-0 z-10">
-          <div className="flex items-center gap-2 sm:gap-4 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <span className="hidden md:block text-sm font-medium text-ink truncate">{activeNav?.label}</span>
             {/* Mobile: the drawer handle, and the section name the icon rail
                 used to carry. Without it a phone has no "where am I". */}
-            <span data-tutorial="nav-clips" className="md:hidden font-display lowercase text-base text-ink truncate">
+            <span data-tutorial="nav-clips" className="md:hidden text-[15px] font-medium text-ink truncate">
               {activeNav?.label || 'silentshorts'}
             </span>
             {status !== 'idle' && (
@@ -1668,7 +1673,7 @@ function App() {
 
         {/* Persistent Missing Keys Banner — visible on every screen */}
         {keysMissing && activeTab !== 'settings' && (
-          <div className="mx-3 sm:mx-6 mt-2 sm:mt-3 px-3 sm:px-4 py-2 sm:py-3 bg-paper2 border border-rule rounded-card flex items-center justify-between gap-2.5 sm:gap-4 shrink-0 animate-fade">
+          <div className="mx-3 sm:mx-6 mt-2 sm:mt-3 px-3 sm:px-4 py-2 sm:py-2.5 bg-warn/10 border border-warn/25 rounded-card flex items-center justify-between gap-2.5 sm:gap-4 shrink-0 animate-fade">
             <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 text-sm text-ink2 min-w-0 flex-1">
               <KeyRound size={16} className="shrink-0 text-warn mt-0.5 sm:mt-0" />
               <div className="min-w-0">
@@ -1718,14 +1723,11 @@ function App() {
           {/* View: Settings */}
           {activeTab === 'settings' && (
             <div className="h-full overflow-y-auto p-4 sm:p-8 max-w-2xl mx-auto animate-fade">
-              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 mb-8">
-                <div>
-                  <p className="eyebrow mb-1.5">08 · SETTINGS</p>
-                  <h1 className="font-display lowercase text-2xl text-ink">Settings</h1>
-                </div>
-                <div className="flex items-center gap-2 text-xs text-muted mt-1">
+              <div className="space-y-2 mb-8">
+                <h1 className="font-display lowercase text-2xl text-ink">Settings</h1>
+                <p className="flex items-center gap-2 text-xs text-muted">
                   <Shield size={12} className="text-ok shrink-0" /> Privacy: keys only live in your browser (sent to backend just to process)
-                </div>
+                </p>
               </div>
               {/* Self-hosted installs have no account page, so the agent
                   how-to lives here; cloud users get it (with OAuth) in Account. */}
@@ -1972,7 +1974,7 @@ function App() {
                 {/* Header */}
                 <div className="space-y-3">
                   <p className="eyebrow flex items-center gap-2">
-                    <Bot size={12} /> 03 · AI AGENT · AUTONOMOUS SKILL
+                    <Bot size={12} /> AUTONOMOUS SKILL
                   </p>
                   <h1 className="font-display lowercase text-3xl md:text-4xl text-ink">
                     Your Personal Clipping Team
@@ -2146,13 +2148,15 @@ function App() {
           {/* View: Dashboard (Idle) */}
           {activeTab === 'dashboard' && status === 'idle' && (
             <div className="h-full overflow-y-auto custom-scrollbar animate-fade">
-              <div className="min-h-full flex flex-col items-center justify-center px-4 py-3 sm:p-6">
+              {/* Studio canvas: the source panel on the left, the empty output
+                  bin (where the 9:16 clips will land) on the right from lg. */}
+              <div className="w-full max-w-5xl mx-auto px-4 py-3 sm:px-8 sm:py-10 lg:py-14 grid gap-10 lg:grid-cols-[minmax(0,1fr)_15rem] lg:items-start">
               {/* On a phone the hero used to fill the fold on its own and push
                   the uploader — the whole point of the screen — below it. The
                   eyebrow, the display size and the gaps all shrink first. */}
-              <div className="max-w-xl w-full text-left space-y-4 sm:space-y-6">
+              <div className="min-w-0 w-full text-left space-y-4 sm:space-y-6">
                 <div className="space-y-2 sm:space-y-3">
-                  <h1 className="font-display lowercase text-3xl sm:text-4xl md:text-5xl text-ink">
+                  <h1 className="font-display lowercase text-2xl sm:text-3xl lg:text-4xl leading-tight text-balance text-ink">
                     Turn one long video into clips worth posting
                   </h1>
                   <p className="text-muted text-base leading-snug hidden sm:block max-w-md">
@@ -2181,6 +2185,15 @@ function App() {
                   <span className="flex items-center gap-2"><Instagram size={16} /> Instagram</span>
                   <span className="flex items-center gap-2"><TikTokIcon size={16} /> TikTok</span>
                 </div>
+              </div>
+
+              {/* Empty state for the output: the shape of what comes back. */}
+              <div className="hidden lg:flex aspect-[9/16] rounded-card border border-dashed border-rule2 bg-paper2 flex-col items-center justify-center gap-3 p-6 text-center lg:mt-1">
+                <span className="w-10 h-10 rounded-full bg-paper3 flex items-center justify-center" aria-hidden="true">
+                  <Scissors size={18} className="text-muted" />
+                </span>
+                <p className="text-sm font-medium text-ink2">your clips land here</p>
+                <p className="text-xs text-muted leading-relaxed">vertical cuts with hooks, best first. preview, caption and post them from this screen.</p>
               </div>
               </div>
             </div>
@@ -2291,12 +2304,13 @@ function App() {
               </div>
 
               {/* Right Panel: Results Grid */}
-              <div ref={resultsPanelRef} className={`${status === 'processing' ? 'w-full md:w-[45%] lg:w-[40%] md:h-full md:shrink' : 'w-full'} flex flex-col shrink-0 card p-3.5 sm:p-6 transition-all duration-200 ease-out ${status === 'error' ? 'order-1 md:order-none' : ''}`}>
+              {/* The clips sit straight on the canvas, not in a card of cards. */}
+              <div ref={resultsPanelRef} className={`${status === 'processing' ? 'w-full md:w-[45%] lg:w-[40%] md:h-full md:shrink' : 'w-full'} flex flex-col shrink-0 px-0.5 pt-2 sm:px-1 transition-all duration-200 ease-out ${status === 'error' ? 'order-1 md:order-none' : ''}`}>
                 {/* Title + counters on one row, the two actions on their own row
                     below. Wrapping them all together dropped a lone half-width
                     "schedule week" pill under the title on a phone. */}
                 <div className="mb-4 sm:mb-6 shrink-0 space-y-3">
-                  <h2 className="font-display lowercase text-lg sm:text-xl text-ink flex flex-wrap items-center gap-2">
+                  <h2 className="font-display lowercase text-lg sm:text-xl tracking-tight text-ink flex flex-wrap items-center gap-2">
                     <span className="mr-auto">Generated Shorts</span>
                     {results?.clips?.length > 0 && (
                       <span className="readout bg-paper3 px-2.5 py-1 rounded-full">
@@ -2459,7 +2473,7 @@ function App() {
 
                 <div onScroll={(e) => { if (status === 'processing') resultsScrollTop.current = e.currentTarget.scrollTop; }} className={`flex-1 p-1 ${status === 'processing' ? 'overflow-y-auto custom-scrollbar' : ''}`}>
                   {results && results.clips && results.clips.length > 0 ? (
-                    <div className={`grid gap-4 pb-10 ${status === 'complete' ? 'grid-cols-[repeat(auto-fill,minmax(min(100%,280px),1fr))]' : 'grid-cols-1'}`}>
+                    <div className={`grid gap-4 pb-10 ${status === 'complete' ? 'grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))]' : 'grid-cols-1'}`}>
                       {rankedClips.map(({ clip, index: i }) => (
                         <ResultCard
                           key={`${jobId}-${i}-${clip.video_url || ''}`}
@@ -2490,10 +2504,11 @@ function App() {
                     </div>
                   ) : (
                     status === 'processing' ? (
-                      <div className="grid gap-4 pb-10 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3" aria-busy="true" aria-label="Waiting for clips">
+                      <div className="grid gap-4 pb-10 grid-cols-1" aria-busy="true" aria-label="Waiting for clips">
+                        {/* Same shape as the ResultCard that replaces it: a capped 9:16 frame over the title. */}
                         {[0, 1, 2].map((n) => (
                           <div key={n} className="card overflow-hidden" style={{ opacity: 1 - n * 0.25 }}>
-                            <Skeleton className="aspect-[9/16] !rounded-none" />
+                            <Skeleton className="aspect-[9/16] w-full max-w-[calc(52vh*0.5625)] sm:max-w-[calc(62vh*0.5625)] mx-auto !rounded-none" />
                             <div className="p-4 space-y-2">
                               <Skeleton className="h-4 w-3/4" />
                               <Skeleton className="h-3 w-1/2" />
@@ -2503,7 +2518,10 @@ function App() {
                       </div>
                     ) : status === 'error' ? (
                       <div role="alert" className="h-full min-h-[200px] flex flex-col items-start justify-center gap-3 px-2">
-                        <h3 className="font-display text-3xl text-ink">That run did not finish.</h3>
+                        <span className="w-10 h-10 rounded-full bg-danger/10 flex items-center justify-center" aria-hidden="true">
+                          <AlertTriangle size={18} className="text-danger" />
+                        </span>
+                        <h3 className="font-display text-2xl text-ink">That run did not finish.</h3>
                         <p className="text-sm text-muted max-w-md">{jobError || 'Something stopped the job before any clip was ready.'}</p>
                         <div className="flex gap-2 mt-1">
                           {lastRequestRef.current && (

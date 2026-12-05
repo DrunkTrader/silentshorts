@@ -227,7 +227,6 @@ export default function AutopilotTab({ onOpenProject, onUpgrade, justConnected }
 
   return (
     <div className="max-w-4xl mx-auto animate-fade">
-      <p className="eyebrow mb-1.5">02 · AUTOPILOT</p>
       <h1 className="font-display lowercase text-3xl text-ink mb-2">your channel, clipped on its own</h1>
       <p className="text-muted text-sm mb-8 max-w-2xl">
         Publish on YouTube as usual. Autopilot notices every new video, turns it into shorts

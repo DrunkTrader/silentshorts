@@ -1,4 +1,5 @@
-// Theme: localStorage.os_theme ('light' | 'dark'), else prefers-color-scheme.
+// Theme: localStorage.os_theme ('light' | 'dark'); with none stored, the app
+// workspace (#app) is dark and every other page follows prefers-color-scheme.
 // The same logic is inlined in index.html so the first paint is already right.
 const KEY = 'os_theme'
 const mq = () => window.matchMedia('(prefers-color-scheme: dark)')
@@ -7,8 +8,10 @@ export function storedTheme() {
   try { const v = localStorage.getItem(KEY); return v === 'light' || v === 'dark' ? v : null } catch { return null }
 }
 
+const inApp = () => /^#(app$|app\?|\/app$)/.test(window.location.hash)
+
 export function currentTheme() {
-  return storedTheme() || (mq().matches ? 'dark' : 'light')
+  return storedTheme() || (inApp() || mq().matches ? 'dark' : 'light')
 }
 
 export function applyTheme(theme) {
@@ -26,7 +29,7 @@ export function setTheme(theme) {
 // Follow the OS until the user picks explicitly.
 export function watchSystemTheme() {
   const m = mq()
-  const on = () => { if (!storedTheme()) applyTheme(m.matches ? 'dark' : 'light') }
+  const on = () => { if (!storedTheme()) applyTheme(currentTheme()) }
   m.addEventListener('change', on)
   return () => m.removeEventListener('change', on)
 }

@@ -9,12 +9,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#faf9f7" />
   <meta name="color-scheme" content="light" />
-  <!-- Pre-paint theme: same rule as src/lib/theme.js (os_theme, else OS preference). -->
+  <!-- Pre-paint theme: same rule as src/lib/theme.js (os_theme, else dark in #app, else OS preference). -->
   <script>
     (function () {
       var t = null;
       try { t = localStorage.getItem('os_theme'); } catch (e) {}
-      if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      if (t !== 'light' && t !== 'dark') t = /^#(app$|app\?|\/app$)/.test(location.hash) || matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
       document.documentElement.dataset.theme = t;
       document.querySelector('meta[name="color-scheme"]').setAttribute('content', t);
       document.querySelector('meta[name="theme-color"]').setAttribute('content', t === 'dark' ? '#0b0b0c' : '#faf9f7');

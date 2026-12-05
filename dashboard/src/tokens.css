@@ -93,3 +93,57 @@ html[data-theme="dark"] {
   --shadow-card: 0 1px 0 oklch(100% 0 0 / 0.03) inset, 0 12px 32px -16px oklch(0% 0 0 / 0.6);
   --shadow-pop: 0 1px 0 oklch(100% 0 0 / 0.04) inset, 0 24px 60px -12px oklch(0% 0 0 / 0.75);
 }
+
+/* Studio: the signed-in app workspace (html[data-surface="studio"], set by
+ * App.jsx while it is mounted, so modals portalled to <body> follow too).
+ * A dark, video-first editing room: neutral graphite surfaces that keep 9:16
+ * previews the brightest thing on screen, Geist headings, controls at 8px and
+ * panels at 12px, and the brand ember as the one accent, filling the primary
+ * action. The landing, pricing and account pages never carry the attribute,
+ * so the blocks below cannot reach them. */
+html[data-surface="studio"] {
+  --font-display: var(--font-body);
+  --tracking-display: -0.022em;
+  --radius-sm: 6px;
+  --radius-input: 8px;
+  --radius-card: 12px;
+  --radius-btn: 8px;
+  --btn-primary-bg: var(--color-accent);
+  --btn-primary-fg: var(--color-accent-ink);
+}
+
+html[data-surface="studio"][data-theme="light"] {
+  --c-paper: 97.6% 0.003 270;
+  --c-paper-2: 100% 0 0;
+  --c-paper-3: 94.8% 0.004 270;
+  --c-ink: 17% 0.006 270;
+  --c-ink-2: 32% 0.008 270;
+  --c-muted: 46% 0.01 270;        /* >=6:1 on paper and paper-2 */
+  --c-rule: 17% 0.006 270 / 0.09;
+  --c-rule-2: 17% 0.006 270 / 0.16;
+  --c-accent: 53% 0.18 42;        /* white label on the fill stays >=4.5:1 */
+  --c-accent-ink: 100% 0 0;
+  --c-accent-2: 53% 0.18 42;
+  --shadow-card: 0 1px 2px oklch(20% 0.01 270 / 0.05);
+  --shadow-pop: 0 2px 6px oklch(20% 0.01 270 / 0.06), 0 16px 40px -12px oklch(20% 0.01 270 / 0.2);
+}
+
+html[data-surface="studio"][data-theme="dark"] {
+  --c-paper: 15.5% 0.004 270;     /* canvas */
+  --c-paper-2: 19.5% 0.005 270;   /* panels, sidebar, modals */
+  --c-paper-3: 24.5% 0.006 270;   /* hover, inset, selected */
+  --c-ink: 97% 0.003 270;
+  --c-ink-2: 86% 0.005 270;
+  --c-muted: 69% 0.008 270;       /* >=5.5:1 on paper-3 */
+  --c-rule: 97% 0.003 270 / 0.075;
+  --c-rule-2: 97% 0.003 270 / 0.14;
+  --c-accent: 73% 0.18 45;
+  --c-accent-ink: 17% 0.04 45;
+  --c-accent-2: 73% 0.18 45;
+  --c-ok: 77% 0.14 155;
+  --c-danger: 70% 0.18 25;
+  --c-warn: 82% 0.14 80;
+  --color-paper-emit: oklch(var(--c-accent) / 0.05);
+  --shadow-card: 0 1px 0 oklch(100% 0 0 / 0.035) inset;
+  --shadow-pop: 0 1px 0 oklch(100% 0 0 / 0.05) inset, 0 20px 48px -16px oklch(0% 0 0 / 0.7);
+}

@@ -202,7 +202,7 @@ export default function MediaInput({ onProcess, isProcessing }) {
 
     return (
         <Card
-            className={`p-4 sm:p-6 text-left animate-fade transition-colors duration-200 ${dragging ? '!border-ink' : ''}`}
+            className={`p-4 sm:p-6 text-left animate-fade transition-colors duration-200 ${dragging ? '!border-brass' : ''}`}
             onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
             onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false); }}
             onDrop={handleDrop}
@@ -325,7 +325,7 @@ export default function MediaInput({ onProcess, isProcessing }) {
                                     aria-pressed={active}
                                     onClick={() => setOutputFormat(f.value)}
                                     className={`h-11 rounded-input border flex items-center justify-center gap-2.5 transition-colors duration-150
-                                        ${active ? 'border-ink bg-paper3 text-ink' : 'border-rule2 text-muted hover:border-ink hover:text-ink'}`}
+                                        ${active ? 'border-brass bg-brass/10 text-ink' : 'border-rule2 text-muted hover:bg-paper3 hover:text-ink'}`}
                                 >
                                     <span
                                         aria-hidden="true"

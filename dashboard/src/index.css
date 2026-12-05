@@ -148,9 +148,10 @@
 
   .btn-primary {
     @apply inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-medium;
-    background: var(--color-ink);
-    color: var(--color-paper);
-    border-radius: 999px;
+    /* studio (tokens.css) swaps these for the accent fill and 8px corners */
+    background: var(--btn-primary-bg, var(--color-ink));
+    color: var(--btn-primary-fg, var(--color-paper));
+    border-radius: var(--radius-btn, 999px);
     transition: filter var(--dur-short) var(--ease-out), transform var(--dur-short) var(--ease-out);
   }
   .btn-primary:hover { opacity: 0.88; }
@@ -162,7 +163,7 @@
     @apply inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-medium text-ink;
     background: transparent;
     border: 1px solid var(--color-rule-2);
-    border-radius: 999px;
+    border-radius: var(--radius-btn, 999px);
     transition: border-color var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out);
   }
   .btn-ghost:hover { border-color: var(--color-ink); background: var(--color-paper-3); }
@@ -172,7 +173,7 @@
   .btn-quiet {
     @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-sm text-ink2;
     background: var(--color-paper-3);
-    border-radius: 999px;
+    border-radius: var(--radius-btn, 999px);
     transition: filter var(--dur-short) var(--ease-out);
   }
   .btn-quiet:hover { background: var(--color-rule-2); }
@@ -181,7 +182,7 @@
     @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-sm;
     color: var(--color-danger);
     border: 1px solid color-mix(in oklab, var(--color-danger) 40%, transparent);
-    border-radius: 999px;
+    border-radius: var(--radius-btn, 999px);
     transition: background-color var(--dur-short) var(--ease-out);
   }
   .btn-danger:hover { background: color-mix(in oklab, var(--color-danger) 12%, transparent); }
@@ -221,6 +222,22 @@
      icon rows inside the clip cards. */
   @media (pointer: coarse) {
     .btn-primary, .btn-ghost, .btn-quiet, .btn-danger { min-height: 44px; }
+  }
+
+  /* Studio (the app workspace, html[data-surface="studio"]) ---------------- */
+
+  /* Headings are Geist semibold, not the landing's serif. */
+  html[data-surface='studio'] h1,
+  html[data-surface='studio'] .font-display { font-weight: 600; }
+  html[data-surface='studio'] .eyebrow { color: var(--color-muted); opacity: 1; }
+  /* Fields sit inset in their panel; focus lights them in the accent. */
+  html[data-surface='studio'] .input-field { background: var(--color-paper); }
+  html[data-surface='studio'] .input-field:focus { border-color: var(--color-accent); }
+  html[data-surface='studio'] .input-field:focus-visible { outline-offset: 0; }
+  /* A chosen option reads as selected at a glance: accent hairline and tint. */
+  html[data-surface='studio'] .segment[aria-checked='true'] {
+    border-color: var(--color-accent);
+    background: color-mix(in oklab, var(--color-accent) 12%, var(--color-paper-2));
   }
 
   /* App shell helpers ------------------------------------------------------ */

@@ -801,7 +801,7 @@ export default function ResultCard({ clip, index, jobId, durable, uploadPostKey,
                 ref={videoRef}
                 src={playbackUrl}
                 sceneSource={jobId ? { jobId, index } : null}
-                className={`w-full max-w-[calc(52vh*0.5625)] mx-auto shrink-0 ${stacked ? '' : 'md:max-w-none md:mx-0 md:w-[236px]'}`}
+                className={`w-full max-w-[calc(52vh*0.5625)] mx-auto shrink-0 ${stacked ? 'sm:max-w-[calc(62vh*0.5625)]' : 'md:max-w-none md:mx-0 md:w-[236px]'}`}
                 boxClass={stacked ? 'aspect-[9/16]' : 'aspect-[9/16] md:aspect-auto'}
                 onLoadedMetadata={(e) => {
                     if (e.target.videoWidth) setResolution(`${e.target.videoWidth}×${e.target.videoHeight}`);

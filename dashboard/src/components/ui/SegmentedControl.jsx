@@ -40,7 +40,7 @@ export default function SegmentedControl({ options, value, onChange, multi = fal
             aria-checked={active}
             disabled={opt.disabled}
             onClick={() => toggle(opt.value)}
-            className={`${pad} rounded-input border text-xs lowercase flex flex-col items-center justify-center gap-1 transition-colors duration-200
+            className={`segment ${pad} rounded-input border text-xs lowercase flex flex-col items-center justify-center gap-1 transition-colors duration-200
               ${active
                 ? 'border-ink bg-paper3 text-ink'
                 : 'border-rule bg-paper text-muted hover:text-ink2 hover:border-rule2'}
