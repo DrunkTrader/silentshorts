@@ -31,6 +31,7 @@ import re
 import secrets
 import sys
 import tempfile
+import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
@@ -172,7 +173,15 @@ async def access_token(client: httpx.AsyncClient, tok: dict, path: str) -> str:
 async def _chunks(f, offset: int):
     # Local-disk reads of 1 MB: short enough not to stall the loop.
     f.seek(offset)
+    try:   # UPLOAD_MAX_MBPS, megabits/s, as bytes/s; unset = no cap
+        rate = max(0.0, float(os.environ.get("UPLOAD_MAX_MBPS") or 0)) * 125_000
+    except ValueError:
+        rate = 0.0
+    start, sent = time.monotonic(), 0
     while chunk := f.read(CHUNK):
+        if rate:   # a chunk leaves once the bytes before it fit the cap
+            await asyncio.sleep(max(0.0, sent / rate - (time.monotonic() - start)))
+            sent += len(chunk)
         yield chunk
 
 
