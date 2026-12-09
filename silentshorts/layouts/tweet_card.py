@@ -34,13 +34,13 @@ AVATAR_UPLOAD_MAX_BYTES = 5_000_000
 AVATAR_UPLOAD_MAX_PX = 2048
 AVATAR_OUT_PX = 400
 ASS_PLAY_RES_Y = 288
-CAPTION_BASE_UNITS = 6
+CAPTION_BASE_UNITS = 7
 ASS_SIZE_FACTOR = 0.85
 CAPTION_FLOOR = 3
 CAPTION_INSET_PX = 16
 HEADER_H = 112
 HEADLINE_Y, HEADLINE_H, HEADLINE_INSET = 124, 112, 28
-WINDOW_TOP, WINDOW_INSET, WINDOW_H = 242, 13, 570
+WINDOW_TOP, WINDOW_INSET, WINDOW_H = 242, 14, 570
 ROW_INSET = 22
 ROW_HEIGHTS = {"footer_line": 42, "date_line": 56, "stats_row": 92, "icon_row": 104}
 DIVIDER_H = 2
@@ -78,8 +78,8 @@ def boxes(cfg: TweetCardConfig) -> dict[str, Box]:
     from the config. Renderer, caption margin and ffmpeg overlay read this."""
     margin = cfg.card.margin
     card_w = FRAME_W - 2 * margin
-    win_w = cfg.window.width or card_w - 2 * WINDOW_INSET
-    win_h = cfg.window.height or WINDOW_H
+    win_w = (cfg.window.width or card_w - 2 * WINDOW_INSET) // 2 * 2
+    win_h = (cfg.window.height or WINDOW_H) // 2 * 2
     if win_w > card_w - 2 * 4:
         raise ConfigError("window.width: wider than the card")
     groups = _tail_rows(cfg)
@@ -87,11 +87,11 @@ def boxes(cfg: TweetCardConfig) -> dict[str, Box]:
     tail = sum(ROW_HEIGHTS[n] for n in flat) + DIVIDER_H * max(len(groups) - 1, 0)
     tail += 0 if cfg.icons.enabled else (BARE_PAD if flat else WINDOW_INSET)
     card_h = WINDOW_TOP + win_h + tail
-    card_h += (FRAME_H - card_h) % 2
+    card_h += -card_h % 4
     card_x, card_y = margin, (FRAME_H - card_h) // 2 + cfg.card.y_offset
     out: dict[str, Box] = {"card": Box(card_x, card_y, card_w, card_h)}
-    win_x = cfg.window.x if cfg.window.x is not None else card_x + (card_w - win_w) // 2
-    win_y = cfg.window.y if cfg.window.y is not None else card_y + WINDOW_TOP
+    win_x = (cfg.window.x if cfg.window.x is not None else card_x + (card_w - win_w) // 2) // 2 * 2
+    win_y = (cfg.window.y if cfg.window.y is not None else card_y + WINDOW_TOP) // 2 * 2
     win = out["window"] = Box(win_x, win_y, win_w, win_h)
     out["header"] = Box(card_x, card_y, card_w, HEADER_H)
     out["avatar"] = Box(card_x + AVATAR_X, card_y + AVATAR_Y, AVATAR_SIZE, AVATAR_SIZE)

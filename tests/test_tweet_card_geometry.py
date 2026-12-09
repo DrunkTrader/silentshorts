@@ -85,7 +85,7 @@ def test_default_rows_follow_the_reference_order_and_spacing():
     assert b["divider1"].bottom == b["stats_row"].y
     assert b["stats_row"].bottom == b["divider2"].y
     assert b["divider2"].bottom == b["icon_row"].y
-    assert b["icon_row"].bottom == b["card"].bottom
+    assert 0 <= b["card"].bottom - b["icon_row"].bottom < 4
     for name in ("footer_line", "divider1", "stats_row", "divider2", "icon_row"):
         assert (b[name].x, b[name].w) == (b["avatar"].x, b["card"].w - 2 * (b["avatar"].x - b["card"].x))
 
@@ -136,3 +136,9 @@ def test_props_carry_every_box_once():
     card = t.Card(cfg.TweetCardConfig(), "hello world", "s")
     props = card.props()
     assert props["boxes"] == {k: {"x": v.x, "y": v.y, "w": v.w, "h": v.h} for k, v in card.boxes().items()}
+
+
+@pytest.mark.parametrize("name", STRESS)
+def test_window_is_on_even_pixels_so_chroma_does_not_bleed_at_its_edge(name):
+    win = t.boxes(cfg.parse(STRESS[name]))["window"]
+    assert win.x % 2 == win.y % 2 == win.w % 2 == win.h % 2 == 0
