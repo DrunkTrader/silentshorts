@@ -151,6 +151,20 @@ the library item's id and name only. A preset naming an item deleted since
 opens with split off for that run and a note in the panel; the preset itself
 is unchanged.
 
+## Timestamps
+
+The panel's Timestamps button sets, per job, either Part of video (`source_start` /
+`source_end`: the AI picks clips only inside it; at least 60 s, either side may be left
+open) or Exact clips (`clip_ranges`, a JSON list of `[start, end]` seconds: one clip per
+range, no AI selection, 5 to 90 s each, at most 10, no overlaps; Clips and Length are not
+sent). Typed as `1:05-1:40`, `01:05:00 - 01:12:30`, `65-100`, `1m5s-1m40s` (separators
+`-`, `–`, `to`; ranges split by commas, semicolons or new lines; `from 2:10` / `to 7:40` for
+Part of video). Text after the link in the same message fills the panel (`link 1:05-1:40,
+3:12-3:50` is Exact clips, `link from 2:10 to 7:40` is Part of video); a `t=` in the link is
+never a range. The settings key is `ts` (`null`, `{"mode": "part", "start", "end"}` or
+`{"mode": "exact", "ranges"}`); presets never keep it, and loading a preset leaves the
+panel's own.
+
 ## Presets
 
 - Save as preset: the next text message is the name (letters, digits, spaces,
@@ -254,7 +268,7 @@ A clip's `state` is `""`, `scheduled`, `uploading`, `uploaded`, `failed` or
 keep for the clip.
 
 `settings` is `{"cap", "lay", "fmt", "hook", "n", "len", "lng", "hs", "priv", "spl", "pos",
-"rat", "aud", "off", "src"}`; `src` is `{"id", "name"}` of a library item or
+"rat", "aud", "off", "src", "tc", "ts"}`; `src` is `{"id", "name"}` of a library item or
 null.
 
 ## Clip delivery
