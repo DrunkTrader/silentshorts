@@ -1588,6 +1588,33 @@ def auto_hook_clip(clip_path, clip, captions=None, mark=False):
         return None
 
 
+def card_headline(clip, transcript, start, end):
+    """The Tweet Card headline for one clip, written the way the hook is: one
+    call through the configured LLM backend (_run_gemini_stage). Any failure
+    keeps the clip's own hook text, clamped, so the card never blocks a clip."""
+    from silentshorts.layouts import tweet_card
+    from silentshorts.selection.hook_grounding import clip_words
+    summary = clip.get('viral_hook_text') or clip.get('video_title_for_youtube_short') or ''
+    fallback = tweet_card.clamp_headline(summary)
+    try:
+        language = str((transcript or {}).get('language') or 'unknown')
+        if llm_backend.active():
+            client, model_name = None, llm_backend.model_name(language)
+        else:
+            api_key = os.getenv("GEMINI_API_KEY")
+            if not api_key:
+                return fallback
+            client = genai.Client(api_key=api_key)
+            model_name = os.environ.get("GEMINI_MODEL") or 'gemini-3.1-flash-lite'
+        prompt = tweet_card.headline_prompt(
+            clip_words(transcript, start, end), summary, language)
+        parsed, _ = _run_gemini_stage(client, model_name, prompt, tweet_card.headline_schema())
+        return tweet_card.clamp_headline(parsed.get('headline')) or fallback
+    except Exception as e:
+        print(f"   ⚠️ Tweet Card headline failed ({type(e).__name__}: {e}) — using the hook text.")
+        return fallback
+
+
 def trim_subtitle_band(input_video, band):
     """Copy of a cut clip without the source's burned-in subtitle band.
 
@@ -3288,7 +3315,7 @@ if __name__ == '__main__':
                     card = None
                     if tweet_card.enabled() and output_format in ("auto", "vertical"):
                         card = tweet_card.TweetCardConfig.from_env(
-                            headline=tweet_card.clamp_headline(clip.get('viral_hook_text') or ''))
+                            headline=card_headline(clip, transcript, start, end))
                     with timing.step("reframe"):
                         success = render_clip(clip_temp_path, clip_final_path, output_format,
                                               subtitle_band=source_subtitle_band, card=card)

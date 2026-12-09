@@ -103,6 +103,36 @@ class TweetCardConfig:
         }
 
 
+HEADLINE_PROMPT = """Write the headline of a viral short-form video, in the style of a tweet:
+one plain sentence of at most {limit} characters that says what happens and
+sets up a payoff, like "He couldn't stand after the duel but his rival let him live".
+Use only what the transcript and summary below support; never invent names,
+numbers or events, and never claim anything about a real person that is not in
+the transcript. Write it in the transcript's language ({language}). No hashtags,
+no quotation marks, no emoji (one is added afterwards).
+
+Summary: {summary}
+Transcript: {transcript}
+
+Answer with JSON: {{"headline": "..."}}"""
+
+
+def headline_prompt(transcript_words: str, summary: str, language: str) -> str:
+    return HEADLINE_PROMPT.format(
+        limit=HEADLINE_MAX - 10, language=language or "unknown",
+        summary=(summary or "(none)")[:300],
+        transcript=(transcript_words or "(no speech)")[:3000])
+
+
+def headline_schema():
+    from pydantic import BaseModel
+
+    class CardHeadline(BaseModel):
+        headline: str
+
+    return CardHeadline
+
+
 def clamp_headline(text: str) -> str:
     """One line of at most HEADLINE_MAX characters ending in the skull."""
     text = " ".join(str(text or "").replace(SKULL, "").split()).strip(" .!?,;:-")

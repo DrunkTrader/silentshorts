@@ -113,3 +113,46 @@ def test_failed_card_render_falls_back_to_the_plain_layout(monkeypatch, tmp_path
     calls.clear()
     assert main.render_clip("in.mp4", out, "horizontal", card=tweet_card.TweetCardConfig()) is True
     assert calls == ["plain"]
+
+
+def test_headline_prompt_carries_the_transcript_and_the_limit():
+    prompt = tweet_card.headline_prompt("he fell after the duel", "a duel ends", "en")
+    assert "he fell after the duel" in prompt and "a duel ends" in prompt
+    assert str(tweet_card.HEADLINE_MAX - 10) in prompt
+    assert tweet_card.headline_schema()(headline="x").headline == "x"
+
+
+def test_card_headline_uses_the_llm_and_clamps_it(monkeypatch):
+    pytest.importorskip("cv2")
+    from silentshorts.pipeline import main
+
+    monkeypatch.setattr(main.llm_backend, "active", lambda: True)
+    monkeypatch.setattr(main.llm_backend, "model_name", lambda lang=None: "m")
+    seen = {}
+
+    def fake_stage(client, model, prompt, schema):
+        seen.update(client=client, model=model, prompt=prompt, schema=schema)
+        return {"headline": "x" * 200}, None
+
+    monkeypatch.setattr(main, "_run_gemini_stage", fake_stage)
+    transcript = {"language": "en", "segments": [{"start": 0, "end": 4, "text": "he fell down",
+                  "words": [{"word": " he", "start": 0, "end": 1}, {"word": " fell", "start": 1, "end": 2}]}]}
+    out = main.card_headline({"viral_hook_text": "hook"}, transcript, 0, 4)
+    assert len(out) <= tweet_card.HEADLINE_MAX and out.endswith(tweet_card.SKULL)
+    assert seen["client"] is None and seen["model"] == "m"
+    assert "he fell" in seen["prompt"]
+
+
+def test_card_headline_falls_back_to_the_hook_when_the_llm_fails(monkeypatch):
+    pytest.importorskip("cv2")
+    from silentshorts.pipeline import main
+
+    monkeypatch.setattr(main.llm_backend, "active", lambda: True)
+    monkeypatch.setattr(main.llm_backend, "model_name", lambda lang=None: "m")
+
+    def boom(*a, **k):
+        raise RuntimeError("server down")
+
+    monkeypatch.setattr(main, "_run_gemini_stage", boom)
+    assert main.card_headline({"viral_hook_text": "He lived"}, {"language": "en", "segments": []}, 0, 4) \
+        == f"He lived {tweet_card.SKULL}"
