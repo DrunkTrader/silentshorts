@@ -162,7 +162,7 @@ def generate_srt_from_video(video_path, output_path, max_chars=20, max_duration=
     return generate_srt(transcript, 0, duration, output_path, max_chars, max_duration)
 
 
-def _collect_word_blocks(transcript, clip_start, clip_end, max_chars=20, max_duration=2.0):
+def _collect_word_blocks(transcript, clip_start, clip_end, max_chars=20, max_duration=2.0, max_words=None):
     """
     Flatten transcript words for a clip range and group them into short blocks
     suitable for vertical video. Returns a list of blocks; each block is a list
@@ -202,7 +202,8 @@ def _collect_word_blocks(transcript, clip_start, clip_end, max_chars=20, max_dur
         current_text_len = sum(len(w['word']) + 1 for w in current_block)
         duration = word['end'] - block_start
 
-        if current_text_len + len(word['word']) > max_chars or duration > max_duration:
+        if (current_text_len + len(word['word']) > max_chars or duration > max_duration
+                or (max_words and len(current_block) >= max_words)):
             blocks.append(current_block)
             current_block = [word]
             block_start = word['start']
@@ -375,7 +376,7 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
                  highlight_color="#FFD700", bg_color="#000000", bg_opacity=0.0,
                  effect="none", base_opacity=1.0, uppercase=False,
                  margin_v=SAFE_MARGIN_V, split_ranges=None,
-                 reveal=False, shadow=0):
+                 reveal=False, shadow=0, max_words=None, bold=True, font_floor=10):
     """
     Generates a karaoke-style ASS file: each block is shown like the SRT path,
     but the currently spoken word is rendered in highlight_color (modern
@@ -395,14 +396,14 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
     0 it is the soft "clean" look; a hard outline does not need it.
     max_chars=1 puts one word on screen at a time.
     """
-    blocks = _collect_word_blocks(transcript, clip_start, clip_end, max_chars, max_duration)
+    blocks = _collect_word_blocks(transcript, clip_start, clip_end, max_chars, max_duration, max_words)
     if not blocks:
         return False
 
     # Match the SRT burn path: PlayResY 288 keeps font sizes consistent.
-    final_fontsize = int(_clamp_number(fontsize, 10, 200, 16) * 0.85)
-    if final_fontsize < 10:
-        final_fontsize = 10
+    final_fontsize = int(_clamp_number(fontsize, font_floor, 200, 16) * 0.85)
+    if final_fontsize < font_floor:
+        final_fontsize = font_floor
 
     align_map = {'top': 8, 'middle': 5, 'bottom': 2}
     ass_alignment = align_map.get(str(alignment).lower(), 2)
@@ -507,7 +508,7 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
         "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding\n"
         f"Style: Default,{safe_font},{final_fontsize},{primary_colour},{primary_colour},"
-        f"{outline_colour},{back_colour},1,0,0,0,100,100,0,0,{border_style},"
+        f"{outline_colour},{back_colour},{int(bool(bold))},0,0,0,100,100,0,0,{border_style},"
         f"{outline_width},{shadow},{ass_alignment},10,10,{int(_clamp_number(margin_v, 0, 200, SAFE_MARGIN_V))},1\n"
         f"{active_style}"
         "\n"
@@ -609,7 +610,7 @@ def _sanitize_font_name(name):
 def subtitles_filter(srt_path, alignment=2, fontsize=16,
                      font_name="Verdana", font_color="#FFFFFF",
                      border_color="#000000", border_width=2,
-                     bg_color="#000000", bg_opacity=0.0):
+                     bg_color="#000000", bg_opacity=0.0, fonts_dir=None):
     """The -vf string burn_subtitles uses (also fed to hooks.add_hook_to_video)."""
     # Position mapping
     ass_alignment = 2
@@ -666,7 +667,7 @@ def subtitles_filter(srt_path, alignment=2, fontsize=16,
 
     # Let libass see the fonts bundled with the app (e.g. Anton for Impact)
     # even when the system fontconfig has no cache for them.
-    fonts_dir = os.path.join(PROJECT_ROOT, "fonts")
+    fonts_dir = fonts_dir or os.path.join(PROJECT_ROOT, "fonts")
     safe_fonts_dir = _escape_ffmpeg_filter_value(fonts_dir)
 
     # The first option is named explicitly (filename=) rather than positional:
@@ -705,7 +706,7 @@ def _timed_run(cmd):
 def burn_subtitles(video_path, srt_path, output_path, alignment=2, fontsize=16,
                    font_name="Verdana", font_color="#FFFFFF",
                    border_color="#000000", border_width=2,
-                   bg_color="#000000", bg_opacity=0.0, mark=None):
+                   bg_color="#000000", bg_opacity=0.0, mark=None, fonts_dir=None):
     """
     Burns subtitles into the video using FFmpeg.
     Supports two modes:
@@ -720,7 +721,7 @@ def burn_subtitles(video_path, srt_path, output_path, alignment=2, fontsize=16,
     vf = subtitles_filter(srt_path, alignment=alignment, fontsize=fontsize,
                           font_name=font_name, font_color=font_color,
                           border_color=border_color, border_width=border_width,
-                          bg_color=bg_color, bg_opacity=bg_opacity)
+                          bg_color=bg_color, bg_opacity=bg_opacity, fonts_dir=fonts_dir)
 
     tail = ['-c:a', 'copy', *video_encode_args(QUALITY), *METADATA_SCRUB,
             '-movflags', '+faststart']
