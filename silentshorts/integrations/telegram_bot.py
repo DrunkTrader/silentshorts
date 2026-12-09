@@ -7,6 +7,7 @@ admin-alert bot in cloud/alerts.py: its own token, never shared.
 See docs/telegram-bot.md.
 """
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from silentshorts.layouts import tweet_card_config as card_cfg
 from silentshorts.pipeline import jsonfile
 from silentshorts.render.hooks import HOOK_STYLES
 from silentshorts.render.subtitles import CAPTION_PRESETS
@@ -39,6 +41,9 @@ HELP = (
     "Send a YouTube (or other video) link and I will show a settings panel; press Start "
     "to queue it, and I send the clips back here.\n"
     "You can also send a video file up to 20 MB; for bigger videos send a link.\n\n"
+    "Tweet Card layout: the panel gets a Tweet card details button (headline, footer, date, stats, "
+    "name, handle, badge, avatar). All of it is optional; Start or Skip uses your saved card and "
+    "random stats.\n\n"
     "/library - the split-screen videos, with delete buttons (imports the server folder first)\n"
     "Send a video with the caption /save <name> to add it to the library.\n"
     "/presets - list saved presets\n"
@@ -84,7 +89,7 @@ SPLIT_OPTIONS = {
 }
 DEFAULTS = {"cap": "default", "lay": "auto", "fmt": "vertical", "hook": "pill",
             "n": "auto", "len": "30-60", "lng": "auto", "hs": "hinglish", "priv": "private",
-            "spl": "off", "pos": "bottom", "rat": "50/50", "aud": "source", "off": "0", "src": None}
+            "spl": "off", "pos": "bottom", "rat": "50/50", "aud": "source", "off": "0", "src": None, "tc": {}}
 NAME_BYTES = 32   # preset names ride in callback_data ("l:<name>", 64-byte cap)
 TITLE_CHARS = 100
 WHY_CHARS = 200
@@ -199,12 +204,129 @@ def clean_settings(s) -> dict:
     out["src"] = ({"id": src["id"], "name": str(src.get("name") or "video")[:64]}
                   if isinstance(src, dict) and isinstance(src.get("id"), str)
                   and _ID_RE.match(src["id"]) else None)
+    out["tc"] = clean_tc(s.get("tc"))
     out["spl"] = "on" if s.get("spl") == "on" else "off"
     if out["spl"] == "on" or out["lay"] == "tweet_card":
         out["fmt"] = "vertical"
     return out
 
 
+AVATAR_MAX = 5_000_000   # tweet_card.AVATAR_UPLOAD_MAX_BYTES; the API still has the last word
+TC_KEYS = {"headline": ("text",), "footer": ("enabled", "text"), "date": ("enabled", "text"),
+           "stats": ("retweets", "quote_tweets", "likes"),
+           "profile": ("name", "handle", "show_badge", "avatar")}
+TC_PROMPTS = {
+    "hl": "Send the headline. Wrap words in **double stars** to colour that part yellow. "
+          "Send auto for the clip's own headline (up to 200 characters).",
+    "ft": "Send the footer line (up to 80 characters), off to hide it, or default.",
+    "dt": "Send the date line (up to 80 characters), auto for a random date, off to hide it, or default.",
+    "st": "Send three values: retweets, quote tweets, likes, e.g. 2.5M 54.5K 792. "
+          "Send random for random stats.",
+    "nm": "Send the display name (1 to 60 characters), or default.",
+    "hd": "Send the handle, e.g. @yourchannel (the @ is added if missing), or default.",
+    "av": "Send a photo or an image file for the avatar (up to 5 MB), or send default.",
+}
+_HANDLE_RE = re.compile(r"^@\w{1,39}$")
+def clean_tc(raw) -> dict:
+    """The Tweet Card overrides the bot manages: unknown keys and values the config
+    module rejects are dropped one by one, so an old preset never breaks."""
+    out: dict = {}
+    for sec, keys in TC_KEYS.items():
+        part = raw.get(sec) if isinstance(raw, dict) else None
+        for k in keys:
+            if not isinstance(part, dict) or k not in part:
+                continue
+            try:
+                card_cfg.validate_untrusted({sec: {k: part[k]}})
+            except card_cfg.ConfigError:
+                continue
+            value = part[k]
+            if sec == "stats" and (not isinstance(value, str) or parse_stat(value) is None):
+                continue
+            out.setdefault(sec, {})[k] = value
+    return out
+def tc_names(tc) -> list:
+    p, names = tc.get("profile") or {}, []
+    if "text" in (tc.get("headline") or {}):
+        names.append("headline")
+    names += [sec for sec in ("footer", "date", "stats") if tc.get(sec)]
+    return names + [n for k, n in (("name", "name"), ("handle", "handle"), ("show_badge", "badge"),
+                                   ("avatar", "avatar")) if k in p]
+def tc_line(s) -> str:
+    names = tc_names(s["tc"])
+    return "Tweet card: " + (", ".join(names) + " changed" if names else "defaults")
+def _tc_put(tc, sec, **fields):
+    tc[sec] = {**(tc.get(sec) or {}), **fields}
+def _tc_drop(tc, sec, *keys):
+    part = {k: v for k, v in (tc.get(sec) or {}).items() if keys and k not in keys}
+    if part:
+        tc[sec] = part
+    else:
+        tc.pop(sec, None)
+def parse_stat(text) -> Optional[str]:
+    """A count like 2.5M, 54.5K, 792 or 1,200 (or random), else None."""
+    t = "".join(str(text).split())
+    if t.lower() == "random":
+        return "random"
+    return t[:-1] + t[-1].upper() if card_cfg.parse_count(t) is not None and len(t) <= 12 else None
+def tc_apply(tc, field, text) -> dict:
+    """``tc`` with the typed ``text`` applied to ``field``; ValueError(message) on bad input."""
+    new, text = copy.deepcopy(tc), " ".join(str(text).split())
+    word = text.lower()
+    if field == "hl":
+        _tc_drop(new, "headline")
+        if word not in ("auto", "default"):
+            if len(text) > 200:
+                raise ValueError("That headline is over 200 characters.")
+            _tc_put(new, "headline", text=text)
+    elif field == "ft":
+        _tc_drop(new, "footer")
+        if word == "off":
+            _tc_put(new, "footer", enabled=False)
+        elif word != "default":
+            if len(text) > 80:
+                raise ValueError("That footer is over 80 characters.")
+            _tc_put(new, "footer", text=text)
+    elif field == "dt":
+        _tc_drop(new, "date")
+        if word == "off":
+            _tc_put(new, "date", enabled=False)
+        elif word != "default":
+            if len(text) > 80:
+                raise ValueError("That date line is over 80 characters.")
+            _tc_put(new, "date", enabled=True, text="auto" if word == "auto" else text)
+    elif field == "st":
+        _tc_drop(new, "stats")
+        if word not in ("random", "default"):
+            vals = [parse_stat(v) for v in re.split(r"[\s/|;]+", text) if v]
+            if len(vals) != 3 or None in vals:
+                raise ValueError("Send three counts like 2.5M 54.5K 792 (retweets, quote tweets, "
+                                 "likes), or random.")
+            _tc_put(new, "stats", retweets=vals[0], quote_tweets=vals[1], likes=vals[2])
+    elif field == "nm":
+        _tc_drop(new, "profile", "name")
+        if word != "default":
+            if len(text) > 60:
+                raise ValueError("That name is over 60 characters.")
+            _tc_put(new, "profile", name=text)
+    elif field == "hd":
+        _tc_drop(new, "profile", "handle")
+        if word != "default":
+            handle = text if text.startswith("@") else "@" + text
+            if not _HANDLE_RE.match(handle):
+                raise ValueError("A handle is letters, digits and _ only, up to 40 characters, "
+                                 "e.g. @yourchannel.")
+            _tc_put(new, "profile", handle=handle)
+    elif field == "av":
+        _tc_drop(new, "profile", "avatar")
+    try:
+        card_cfg.validate_untrusted(new)
+    except card_cfg.ConfigError as e:
+        raise ValueError(f"The card config refused that: {e}")
+    return new
+def tc_payload(s) -> Optional[str]:
+    """The /api/process ``tweet_card`` JSON: only Tweet Card jobs, only changed fields."""
+    return json.dumps(s["tc"]) if s["lay"] == "tweet_card" and s["tc"] else None
 def split_body(job_id, i, s) -> dict:
     """The /api/clip/split body for clip ``i`` with split settings ``s``."""
     extra = {"kind": "upload", "upload_id": s["src"]["id"], "offset_s": float(s["off"])}
@@ -228,6 +350,8 @@ def form_fields(s) -> dict:
         f["auto_hook_style"] = s["hook"]
     if s["n"] != "auto":
         f["target_clips"] = s["n"]
+    if tc_payload(s):
+        f["tweet_card"] = tc_payload(s)
     return f
 
 
@@ -536,6 +660,8 @@ class IntakeBot:
                 return await self._split_video(c, chat_id, waiting, doc)
             if kind == "split_link" and text and not cmd and extract_url(text):
                 return await self._split_link(c, chat_id, waiting, extract_url(text))
+            if kind == "tc_av":
+                return await self._tc_avatar(c, chat_id, waiting, msg)
             if kind not in ("split_video", "split_link") and text and not cmd and not extract_url(text):
                 return await self._answer_prompt(c, chat_id, waiting, text)
         if doc:
@@ -589,6 +715,8 @@ class IntakeBot:
             lines[list(OPTIONS).index("fmt")] += " (split screen needs it)"
         elif s["lay"] == "tweet_card":
             lines[list(OPTIONS).index("fmt")] += " (Tweet Card needs it)"
+        if s["lay"] == "tweet_card":
+            lines.append(tc_line(s))
         lines.append(IntakeBot.split_line(s))
         note = f"\n\n⚠️ {panel['note']}" if panel.get("note") else ""
         return f"New job: {what}\n\n" + "\n".join(lines) + note + "\n\nPick options, then press Start."
@@ -605,8 +733,34 @@ class IntakeBot:
     def panel_keyboard(s):
         opts = [_btn(f"{label}: {_label(s[k])}", f"m:{k}") for k, (label, _) in OPTIONS.items()]
         opts.append(_btn(f"Split screen: {s['spl']}", "m:spl"))
-        return _rows(opts, 2) + [[_btn("▶️ Start", "go"), _btn("💾 Save as preset", "sv")],
-                                 [_btn("📂 Load preset", "ld"), _btn("✖️ Cancel", "x")]]
+        start = [_btn("▶️ Start", "go")]
+        if s["lay"] == "tweet_card":
+            start.append(_btn("🐦 Tweet card details", "m:tc"))
+        return _rows(opts, 2) + [start, [_btn("💾 Save as preset", "sv"), _btn("📂 Load preset", "ld")],
+                                 [_btn("✖️ Cancel", "x")]]
+    @staticmethod
+    def tc_keyboard(s):
+        tc = s["tc"]
+        p = tc.get("profile") or {}
+        def mode(sec):
+            part = tc.get(sec) or {}
+            if not part:
+                return "default"
+            if part.get("enabled") is False:
+                return "off"
+            return "auto" if part.get("text") == "auto" else "custom"
+        badge = {None: "default", True: "on", False: "off"}[p.get("show_badge")]
+        rows = [[_btn(f"Headline: {'custom' if 'text' in (tc.get('headline') or {}) else 'auto'}", "tw:hl"),
+                 _btn(f"Footer: {mode('footer')}", "tw:ft")],
+                [_btn(f"Date: {mode('date')}", "tw:dt"),
+                 _btn(f"Stats: {'custom' if tc.get('stats') else 'random'}", "tw:st")],
+                [_btn(f"Name: {p.get('name', 'default')}"[:40], "tw:nm"),
+                 _btn(f"Handle: {p.get('handle', 'default')}"[:40], "tw:hd")],
+                [_btn(f"Verified badge: {badge}", "tc:vb"),
+                 _btn(f"Avatar: {'set' if p.get('avatar') else 'default'}", "tw:av")]]
+        if tc:
+            rows.append([_btn("↩️ Reset to defaults", "tc:reset"), _btn("⭐ Save as my default", "tc:save")])
+        return rows + [[_btn("▶️ Start", "go"), _btn("⏭ Skip, use defaults", "tk")], [_btn("« Back", "m:")]]
 
     @staticmethod
     def option_keyboard(s, key):
@@ -725,7 +879,7 @@ class IntakeBot:
             if arg in OPTIONS or arg in SPLIT_OPTIONS:
                 kb = self.option_keyboard(s, arg)
             else:
-                kb = {"spl": lambda: self.split_keyboard(s),
+                kb = {"spl": lambda: self.split_keyboard(s), "tc": lambda: self.tc_keyboard(s),
                       "src": self.source_keyboard}.get(arg, lambda: self.panel_keyboard(s))()
             await self._keys(c, chat_id, mid, kb)
         elif head == "s":
@@ -778,6 +932,14 @@ class IntakeBot:
                 self.data["awaiting"][str(chat_id)] = {"kind": kind, "panel": str(mid)}
                 self._save()
                 await self._say(c, chat_id, prompt)
+        elif head == "tw":
+            if arg not in TC_PROMPTS or s["lay"] != "tweet_card":
+                return None
+            self.data["awaiting"][str(chat_id)] = {"kind": "tc_" + arg, "panel": str(mid)}
+            self._save()
+            await self._say(c, chat_id, TC_PROMPTS[arg])
+        elif head == "tc":
+            return await self._tc_action(c, chat_id, mid, panel, arg)
         elif head == "ld":
             if not self._presets_of(chat_id):
                 return "No presets yet. Use Save as preset first."
@@ -800,23 +962,62 @@ class IntakeBot:
             self._panels(chat_id).pop(str(mid), None)
             self._save()
             await self._edit(c, chat_id, mid, "Cancelled.")
-        elif head == "go":
+        elif head in ("go", "tk"):
             if s["spl"] == "on" and not s["src"]:
                 return "Pick the extra video for the split screen first, or turn split screen off."
+            if head == "tk":
+                s["tc"] = {}
             self._panels(chat_id).pop(str(mid), None)
             self._save()
             await self._edit(c, chat_id, mid, self.panel_text(panel).rsplit("\n\n", 1)[0]
                              + "\n\nStarting...")
-            await self._start(c, chat_id, panel)
+            status = await self._start(c, chat_id, panel)
+            if status == 400 and tc_payload(s):
+                panel["note"] = "The server refused the card details. Fix them, or use Skip, use defaults."
+                self._panels(chat_id)[str(mid)] = panel
+                self._save()
+                await self._redraw(c, chat_id, mid, panel, self.tc_keyboard(s))
         return None
 
+    async def _tc_action(self, c, chat_id, mid, panel, arg):
+        s = panel["s"]
+        if arg == "vb":
+            nxt = {None: True, True: False, False: None}[(s["tc"].get("profile") or {}).get("show_badge")]
+            _tc_drop(s["tc"], "profile", "show_badge")
+            if nxt is not None:
+                _tc_put(s["tc"], "profile", show_badge=nxt)
+        elif arg == "reset":
+            s["tc"] = {}
+        elif arg == "save":
+            return await self._tc_save(c, s["tc"])
+        else:
+            return None
+        panel.pop("note", None)
+        self._save()
+        await self._redraw(c, chat_id, mid, panel, self.tc_keyboard(s))
+        return None
+    async def _tc_save(self, c, tc):
+        if not tc:
+            return "Nothing changed yet."
+        status, body = await self._api(c, "GET", "/api/tweet-card/profile")
+        saved = body.get("config") if status == 200 and isinstance(body, dict) else None
+        if not isinstance(saved, dict):
+            return ("SilentShorts is not reachable" if status == 0
+                    else f"Could not read your saved card: {self._detail(body)}")
+        status, body = await self._api(c, "PUT", "/api/tweet-card/profile",
+                                       json=card_cfg.deep_merge(saved, tc))
+        if status == 200:
+            return "Saved as your default card."
+        return "SilentShorts is not reachable" if status == 0 else f"Not saved: {self._detail(body)}"
     async def _start(self, c, chat_id, panel):
+        """The /api/process status (200 queued), or None when the file could not be fetched."""
         fields, src = form_fields(panel["s"]), panel["src"]
         if "url" in src:
             status, body = await self._api(c, "POST", "/api/process",
                                            data={"url": src["url"], "acknowledged": "true", **fields})
-            return await self._queued(c, chat_id, status, body, panel["s"])
-        await self._from_file(c, chat_id, src["file"], fields, panel["s"])
+            await self._queued(c, chat_id, status, body, panel["s"])
+            return status
+        return await self._from_file(c, chat_id, src["file"], fields, panel["s"])
 
     # --- presets --------------------------------------------------------
     async def _answer_prompt(self, c, chat_id, waiting, text):
@@ -827,6 +1028,8 @@ class IntakeBot:
         panel = self._panels(chat_id).get(waiting.get("panel") or "")
         if panel is None:
             return await self._say(c, chat_id, "That panel is gone; nothing saved.")
+        if str(waiting.get("kind")).startswith("tc_"):
+            return await self._tc_answer(c, chat_id, waiting, panel, text)
         if waiting.get("kind") == "split_offset":
             off = parse_offset(text)
             if off is None:
@@ -841,14 +1044,58 @@ class IntakeBot:
             return await self._say(c, chat_id, "That name is empty once cleaned. Press Save as preset again.")
         if name in self._presets_of(chat_id):
             self.data["awaiting"][str(chat_id)] = {"kind": "overwrite", "name": name,
-                                                   "s": dict(panel["s"])}
+                                                   "s": copy.deepcopy(panel["s"])}
             self._save()
             return await self._say(c, chat_id, f"A preset named {name} exists. Overwrite it?",
                                    [[_btn("Yes, overwrite", "ow:y"), _btn("No", "ow:n")]])
-        self._presets_of(chat_id)[name] = dict(panel["s"])
+        self._presets_of(chat_id)[name] = copy.deepcopy(panel["s"])
         self._save()
         await self._say(c, chat_id, f"Saved preset {name}.")
 
+    async def _tc_done(self, c, chat_id, waiting, panel, text):
+        panel.pop("note", None)
+        self._save()
+        await self._redraw(c, chat_id, int(waiting["panel"]), panel, self.tc_keyboard(panel["s"]))
+        await self._say(c, chat_id, text)
+    async def _tc_answer(self, c, chat_id, waiting, panel, text):
+        try:
+            panel["s"]["tc"] = tc_apply(panel["s"]["tc"], waiting["kind"][3:], text)
+        except ValueError as e:
+            return await self._say(c, chat_id, f"{e} Nothing changed. Press the button to try again.")
+        await self._tc_done(c, chat_id, waiting, panel, "Done. " + tc_line(panel["s"]) + ".")
+    async def _tc_avatar(self, c, chat_id, waiting, msg):
+        panel = self._waiting_panel(chat_id, waiting)
+        if panel is None:
+            return await self._say(c, chat_id, "That panel is gone; nothing saved.")
+        text = (msg.get("text") or "").strip()
+        if text.lower() == "default":
+            panel["s"]["tc"] = tc_apply(panel["s"]["tc"], "av", text)
+            return await self._tc_done(c, chat_id, waiting, panel, "Avatar back to the saved one.")
+        photo, doc = msg.get("photo"), msg.get("document") or {}
+        if isinstance(photo, list) and photo:
+            pic, name, mime = photo[-1], "avatar.jpg", "image/jpeg"
+        elif str(doc.get("mime_type", "")).startswith("image/"):
+            pic, name, mime = doc, doc.get("file_name") or "avatar", doc["mime_type"]
+        else:
+            return await self._say(c, chat_id, "That is not an image. Press Avatar and send a photo "
+                                               "or an image file.")
+        if int(pic.get("file_size") or 0) > AVATAR_MAX:
+            return await self._say(c, chat_id, "That image is over 5 MB. Send a smaller one.")
+        tmp, err = await self._tg_download(c, pic)
+        if tmp is None:
+            return await self._say(c, chat_id, err.replace("Send a link instead.", "Try another image."))
+        try:
+            with open(tmp, "rb") as f:
+                status, body = await self._api(c, "POST", "/api/tweet-card/avatar", timeout=60,
+                                               files={"file": (name, f, mime)})
+        finally:
+            _unlink(tmp)
+        avatar = body.get("id") if isinstance(body, dict) else None
+        if status != 200 or not isinstance(avatar, str):
+            reason = "SilentShorts is not reachable" if status == 0 else self._detail(body)
+            return await self._say(c, chat_id, f"Could not use that image: {reason}")
+        _tc_put(panel["s"]["tc"], "profile", avatar=avatar)
+        await self._tc_done(c, chat_id, waiting, panel, "Avatar set.")
     async def _confirm_overwrite(self, c, chat_id, mid, yes):
         waiting = self.data["awaiting"].get(str(chat_id)) or {}
         if waiting.get("kind") != "overwrite":
@@ -924,6 +1171,7 @@ class IntakeBot:
         finally:
             _unlink(tmp)
         await self._queued(c, chat_id, status, body, settings)
+        return status
 
     # --- split-screen library -----------------------------------------
     async def _library_add(self, c, doc, name):
