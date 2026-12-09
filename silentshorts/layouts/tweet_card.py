@@ -34,6 +34,7 @@ AVATAR_UPLOAD_MAX_BYTES = 5_000_000
 AVATAR_UPLOAD_MAX_PX = 2048
 AVATAR_OUT_PX = 400
 ASS_PLAY_RES_Y = 288
+ASS_PLAY_RES_X = 162
 CAPTION_BASE_UNITS = 7
 ASS_SIZE_FACTOR = 0.85
 CAPTION_FLOOR = 3
@@ -167,7 +168,7 @@ def caption_kwargs(cfg: TweetCardConfig) -> dict:
         "font_color": cap.fill_color, "highlight_color": cap.fill_color, "effect": "none",
         "border_color": cap.outline_color, "border_width": cap.outline_width,
         "uppercase": cap.uppercase, "max_words": cap.words_per_chunk, "max_chars": 200,
-        "margin_v": caption_margin_v(cfg), "bold": False,
+        "margin_v": caption_margin_v(cfg), "bold": False, "play_res_x": ASS_PLAY_RES_X,
     }
 @contextlib.contextmanager
 def caption_fonts(cfg: TweetCardConfig) -> Iterator[tuple[str, Optional[str]]]:

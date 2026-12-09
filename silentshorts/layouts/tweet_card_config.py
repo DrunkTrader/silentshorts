@@ -151,7 +151,7 @@ class Captions(Section):
     size_scale: float = Field(1.0, ge=0.4, le=3.0)
     uppercase: StrictBool = True
     words_per_chunk: int = Field(3, ge=1, le=8)
-    outline_width: int = Field(4, ge=0, le=10)
+    outline_width: int = Field(1, ge=0, le=10)
     fill_color: Color = "#FFFFFF"
     outline_color: Color = "#000000"
     position: float = Field(0.06, ge=0.0, le=0.9)

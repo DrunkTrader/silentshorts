@@ -376,7 +376,8 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
                  highlight_color="#FFD700", bg_color="#000000", bg_opacity=0.0,
                  effect="none", base_opacity=1.0, uppercase=False,
                  margin_v=SAFE_MARGIN_V, split_ranges=None,
-                 reveal=False, shadow=0, max_words=None, bold=True, font_floor=10):
+                 reveal=False, shadow=0, max_words=None, bold=True, font_floor=10,
+                 play_res_x=None):
     """
     Generates a karaoke-style ASS file: each block is shown like the SRT path,
     but the currently spoken word is rendered in highlight_color (modern
@@ -498,7 +499,7 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
         "PlayResY: 288\n"
-        + (f"PlayResX: {SEAM_PLAY_RES_X}\n" if custom_seam else "") +
+        + (f"PlayResX: {play_res_x or SEAM_PLAY_RES_X}\n" if custom_seam or play_res_x else "") +
         "WrapStyle: 0\n"
         "ScaledBorderAndShadow: yes\n"
         "\n"
