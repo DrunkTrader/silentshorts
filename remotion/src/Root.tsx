@@ -85,7 +85,7 @@ const TWEET_CARD_DEFAULTS: TweetCardProps = {
   retweets: "6.8K",
   quoteTweets: "792",
   likes: "19.5K",
-  card: { x: 0, y: 360, w: 1080, h: 1180 },
+  card: { x: 0, y: 360, w: 1080, h: 1200 },
   window: { x: 44, y: 684, w: 992, h: 558 },
 };
 

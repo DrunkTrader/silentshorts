@@ -22,7 +22,7 @@ from silentshorts.paths import PROJECT_ROOT
 from silentshorts.render.ffmpeg_utils import METADATA_SCRUB, blurred_backdrop, video_encode_args
 
 FRAME_W, FRAME_H = 1080, 1920
-CARD = {"x": 0, "y": 360, "w": 1080, "h": 1180}
+CARD = {"x": 0, "y": 360, "w": 1080, "h": 1200}
 WINDOW = {"x": 44, "y": 684, "w": 992, "h": 558}
 LAYOUT_NAME = "tweet_card"
 HEADLINE_MAX = 90
