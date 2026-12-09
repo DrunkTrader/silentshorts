@@ -3268,6 +3268,7 @@ if __name__ == '__main__':
             # again and reproduce the render settings, so record both. The
             # basename is enough — the file sits in the job dir (URL jobs with
             # --keep-original) or in uploads/ (upload jobs).
+            from silentshorts.pipeline import range_ingest
             range_ingest.record_source(clips_data, input_video, source_pieces,
                                        args.url if range_mode else None, duration, range_mode)
             clips_data['output_format'] = output_format
