@@ -3,7 +3,9 @@ from silentshorts.selection import llm_backend
 import re
 import sys
 import uuid
+import contextlib
 import subprocess
+import tempfile
 import threading
 import json
 import shutil
@@ -25,13 +27,14 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, Header, BackgroundTasks, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse, Response
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from silentshorts.pipeline.s3_uploader import upload_job_artifacts, list_all_clips, upload_actor_to_s3, list_actor_gallery, upload_video_to_gallery, list_video_gallery
 from silentshorts.render import recut
 from silentshorts.selection import clip_selection, language_notes, manual_cut
 from silentshorts.layouts import slot_library
+from silentshorts.layouts import tweet_card, tweet_card_config as tweet_card_cfg
 from silentshorts.layouts import slot_split
 from silentshorts.layouts import layout_ranges
 from silentshorts.render import watermarked
@@ -2806,7 +2809,9 @@ def _purge_local_jobs_for_user(user_id) -> int:
     # Slot-split library: uploaded clips and their thumbnails.
     if _OWNER_DIR_RE.match(uid):
         for base, rel in ((UPLOAD_DIR, f"slot_library/{uid}"),
-                          (THUMBNAILS_DIR, f"slot_{uid}")):
+                          (THUMBNAILS_DIR, f"slot_{uid}"),
+                          (UPLOAD_DIR, f"tweet_card/{uid}"),
+                          (THUMBNAILS_DIR, f"tweet_{uid}")):
             if os.path.isdir(os.path.join(base, rel)):
                 _rm_under(base, rel)
                 removed += 1
@@ -4082,6 +4087,140 @@ def layout_env(requested):
     return env
 
 
+TWEET_CARD_MAX_AVATARS = 20
+TWEET_CARD_PLACEHOLDER_HEADLINE = "AOKIJI COULDN'T STAND AFTER THE DUEL BUT AKAINU LET HIM LIVE"
+
+
+async def _tweet_card_scope(request):
+    """(avatar_dir, profile_path, avatar_url_prefix) of the caller. Avatars sit
+    under the authorised /thumbnails root with an ``.owner`` marker; the saved
+    profile under uploads/, which is never served."""
+    await require_managed_entitlement(request)
+    owner = await _owner_id(request)
+    if BILLING_ENABLED and owner is None:
+        raise HTTPException(status_code=401, detail="Sign in to use the Tweet Card")
+    key = slot_library.owner_key(owner)
+    avatar_dir = os.path.join(THUMBNAILS_DIR, f"tweet_{key}")
+    if owner is not None:
+        _write_owner_marker(avatar_dir, owner)
+    profile = os.path.join(UPLOAD_DIR, "tweet_card", key, "tweet_card_profile.json")
+    return avatar_dir, profile, f"/thumbnails/tweet_{key}"
+
+
+def _tweet_card_checked(raw, avatar_dir):
+    """A per-job or profile config from the API, validated; HTTP 400 otherwise."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="tweet_card must be a JSON object")
+    try:
+        data = tweet_card_cfg.validate_untrusted(raw)
+        tweet_card.boxes(tweet_card_cfg.parse(data))
+    except tweet_card_cfg.ConfigError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid tweet_card config: {e}")
+    avatar = (data.get("profile") or {}).get("avatar")
+    if avatar and not os.path.isfile(os.path.join(avatar_dir, f"{avatar}.png")):
+        raise HTTPException(status_code=400, detail="Invalid tweet_card config: profile.avatar: unknown avatar id")
+    return data
+
+
+async def _tweet_card_job_env(request, scope, job_config):
+    """Env that hands a Tweet Card job the caller's saved profile, avatar
+    folder and (validated) per-job config; the job merges them in that order."""
+    avatar_dir, profile_path, _prefix = scope or await _tweet_card_scope(request)
+    return {
+        tweet_card_cfg.ENV_PROFILE_FILE: os.path.abspath(profile_path),
+        tweet_card_cfg.ENV_AVATAR_DIR: os.path.abspath(avatar_dir),
+        tweet_card_cfg.ENV_JOB: json.dumps(job_config) if job_config else "",
+    }
+
+
+def _saved_tweet_card_profile(profile_path):
+    return tweet_card_cfg.read_profile_file(profile_path) or {}
+
+
+@app.post("/api/tweet-card/avatar")
+async def tweet_card_avatar(request: Request, file: UploadFile = File(...)):
+    """Store an avatar as a square PNG; returns its id for ``profile.avatar``."""
+    avatar_dir, _profile, prefix = await _tweet_card_scope(request)
+    data = bytearray()
+    while chunk := await file.read(1024 * 1024):
+        data.extend(chunk)
+        if len(data) > tweet_card.AVATAR_UPLOAD_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="The image is larger than 5 MB.")
+    loop = asyncio.get_event_loop()
+    try:
+        png = await loop.run_in_executor(None, tweet_card.normalise_avatar, bytes(data))
+    except tweet_card.AvatarRejected as e:
+        raise HTTPException(status_code=415, detail=str(e))
+    os.makedirs(avatar_dir, exist_ok=True)
+    avatar_id = uuid.uuid4().hex
+    tmp = os.path.join(avatar_dir, f".tmp_{avatar_id}")
+    with open(tmp, "wb") as f:
+        f.write(png)
+    os.replace(tmp, os.path.join(avatar_dir, f"{avatar_id}.png"))
+    stored = sorted((os.path.join(avatar_dir, n) for n in os.listdir(avatar_dir) if n.endswith(".png")),
+                    key=os.path.getmtime)
+    for old in stored[:-TWEET_CARD_MAX_AVATARS]:
+        with contextlib.suppress(OSError):
+            os.remove(old)
+    return {"id": avatar_id, "url": f"{prefix}/{avatar_id}.png"}
+
+
+def _tweet_card_profile_view(saved):
+    return {"config": saved, "effective": tweet_card_cfg.effective(saved)}
+
+
+@app.get("/api/tweet-card/profile")
+async def tweet_card_profile_get(request: Request):
+    _avatar_dir, profile_path, _prefix = await _tweet_card_scope(request)
+    return _tweet_card_profile_view(_saved_tweet_card_profile(profile_path))
+
+
+@app.put("/api/tweet-card/profile")
+async def tweet_card_profile_put(request: Request):
+    """Replace the saved profile with the (partial) config in the body."""
+    avatar_dir, profile_path, _prefix = await _tweet_card_scope(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="tweet_card must be a JSON object")
+    saved = _tweet_card_checked(body, avatar_dir)
+    os.makedirs(os.path.dirname(profile_path), exist_ok=True)
+    write_json_atomic(profile_path, saved)
+    return _tweet_card_profile_view(saved)
+
+
+@app.post("/api/tweet-card/preview")
+async def tweet_card_preview(request: Request):
+    """A still of the card over a placeholder frame: the saved profile with the
+    body's partial config on top. One render at a time."""
+    avatar_dir, profile_path, _prefix = await _tweet_card_scope(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="tweet_card must be a JSON object")
+    body = _tweet_card_checked(body, avatar_dir)
+    config = tweet_card_cfg.parse(tweet_card_cfg.deep_merge(_saved_tweet_card_profile(profile_path), body))
+    card = tweet_card.build_card(config, lambda: TWEET_CARD_PLACEHOLDER_HEADLINE, "preview", avatar_dir)
+    fd, out = tempfile.mkstemp(suffix=".png", prefix="tweetpreview_")
+    os.close(fd)
+    try:
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, tweet_card.render_preview, card, out)
+        with open(out, "rb") as f:
+            png = f.read()
+    except tweet_card.RenderBusy:
+        raise HTTPException(status_code=503, detail="A card preview is already rendering; try again in a moment.")
+    except (tweet_card.RemotionUnavailable, subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        raise HTTPException(status_code=503, detail="Card previews need Remotion and Chrome, which are not available on this server.")
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(out)
+    return Response(content=png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
 class EstimateRequest(BaseModel):
     url: Optional[str] = None
     seconds: Optional[float] = None  # a local file: the browser read its duration
@@ -4158,6 +4297,7 @@ async def process_endpoint(
     source_end: Optional[str] = Form(None),
     language: Optional[str] = Form(None),
     hindi_script: Optional[str] = Form(None),
+    tweet_card_json: Optional[str] = Form(None, alias="tweet_card"),
 ):
     api_key = await resolve_gemini(request)
     if not api_key and not (llm_backend.active() and not BILLING_ENABLED):
@@ -4194,6 +4334,7 @@ async def process_endpoint(
         source_end = body.get("source_end")
         language = body.get("language")
         hindi_script = body.get("hindi_script")
+        tweet_card_json = body.get("tweet_card")
 
     # Normalize output format (auto = keep pipeline default).
     if output_format not in ("vertical", "horizontal", "square"):
@@ -4204,6 +4345,12 @@ async def process_endpoint(
         layouts = [p for p in layouts.split(",") if p.strip()]
     elif not isinstance(layouts, list):
         layouts = []
+
+    # A bad per-job card config is the caller's mistake: 400 before any work.
+    card_scope = card_job = None
+    if tweet_card_json not in (None, ""):
+        card_scope = await _tweet_card_scope(request)
+        card_job = _tweet_card_checked(tweet_card_json, card_scope[0])
 
     # Module handover (issue #68): reuse the Thumbnail Studio source video and
     # its transcript so publishing to YouTube can flow straight into clip
@@ -4301,6 +4448,8 @@ async def process_endpoint(
     env.update(chosen)
     if chosen:
         print(f"[layouts] job={job_id} enabled={sorted(chosen)}")
+    if chosen.get("TWEET_CARD") == "1":
+        env.update(await _tweet_card_job_env(request, card_scope, card_job))
 
     # Auto-hook: burn each clip's Gemini hook text during the render. Off when
     # the field is absent, so API/MCP/webhook callers keep their old output

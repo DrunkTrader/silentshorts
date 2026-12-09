@@ -141,7 +141,7 @@ def _check(out: dict[str, Box]) -> None:
     top = [n for n in out if n != "card" and n not in nested]
     for i, a in enumerate(top):
         if not _inside(out[a], card):
-            raise ConfigError(f"window: the {a} box leaves the card")
+            raise ConfigError(f"layout: the {a} box leaves the card")
         for b in top[i + 1:]:
             if _overlap(out[a], out[b]):
                 raise ConfigError(f"layout: the {a} and {b} boxes overlap")
@@ -320,12 +320,12 @@ def render_card_png(props: dict, out_png: str, wait: bool = True, timeout: int =
     so they are serialised (``wait=False`` raises RenderBusy instead of
     queueing). A timed-out render takes its whole process group with it."""
     remotion_dir = os.path.join(PROJECT_ROOT, "remotion")
-    npx = shutil.which("npx")
-    if not npx or not os.path.isdir(os.path.join(remotion_dir, "node_modules")):
-        raise RemotionUnavailable("remotion dependencies are not installed")
     if not _still_lock.acquire(blocking=wait):
         raise RenderBusy("a card render is already running")
     try:
+        npx = shutil.which("npx")
+        if not npx or not os.path.isdir(os.path.join(remotion_dir, "node_modules")):
+            raise RemotionUnavailable("remotion dependencies are not installed")
         with tempfile.TemporaryDirectory() as tmp:
             props_path = os.path.join(tmp, "props.json")
             with open(props_path, "w", encoding="utf-8") as f:
