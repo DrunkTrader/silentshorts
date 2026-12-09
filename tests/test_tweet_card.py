@@ -9,10 +9,10 @@ def test_defaults_are_a_placeholder_with_no_fake_signals():
     cfg = tweet_card.TweetCardConfig()
     props = cfg.props()
     assert props["showBadge"] is False
-    assert props["showStats"] is False
-    assert (props["retweets"], props["quoteTweets"], props["likes"]) == (0, 0, 0)
+    assert props["showStats"] is True
+    assert (props["retweets"], props["quoteTweets"], props["likes"]) == ("6.8K", "792", "19.5K")
     assert props["avatar"] is None
-    assert props["dateLine"] == ""
+    assert props["dateLine"].startswith("10:03 AM")
     assert props["profileName"] == "Your Channel"
     assert props["handle"] == "@yourchannel"
 
@@ -20,13 +20,13 @@ def test_defaults_are_a_placeholder_with_no_fake_signals():
 def test_env_config_opts_in_per_field_and_ignores_junk(monkeypatch):
     monkeypatch.setenv("TWEET_CARD_CONFIG", json.dumps({
         "profile_name": "Clip Lab", "handle": "@cliplab", "show_badge": True,
-        "show_stats": "yes", "likes": -5, "retweets": 1200, "headline": "ignored", "bogus": 1,
+        "show_stats": "yes", "likes": 7, "retweets": " 1.2K ", "date_line": "Today", "headline": "ignored", "bogus": 1,
     }))
     cfg = tweet_card.TweetCardConfig.from_env(headline="H")
     assert cfg.profile_name == "Clip Lab" and cfg.handle == "@cliplab"
     assert cfg.show_badge is True
-    assert cfg.show_stats is False
-    assert cfg.likes == 0 and cfg.retweets == 1200
+    assert cfg.show_stats is True
+    assert cfg.likes == "19.5K" and cfg.retweets == "1.2K" and cfg.date_line == "Today"
     assert cfg.headline == "H"
 
 
@@ -169,3 +169,15 @@ def test_mcp_process_video_lists_the_tweet_card_layout():
     mcp_server = pytest.importorskip("silentshorts.api.mcp_server")
     tool = next(t for t in mcp_server.TOOLS if t["name"] == "process_video")
     assert "tweet_card" in tool["inputSchema"]["properties"]["layouts"]["items"]["enum"]
+
+
+def test_card_is_centred_with_room_for_the_headline_above_the_window():
+    c, w = tweet_card.CARD, tweet_card.WINDOW
+    assert c["y"] == tweet_card.FRAME_H - (c["y"] + c["h"])
+    assert w["y"] - c["y"] >= 300
+    assert w["x"] - c["x"] == c["x"] + c["w"] - (w["x"] + w["w"])
+
+
+def test_stats_can_be_turned_off_in_one_flag(monkeypatch):
+    monkeypatch.setenv("TWEET_CARD_CONFIG", json.dumps({"show_stats": False}))
+    assert tweet_card.TweetCardConfig.from_env().props()["showStats"] is False

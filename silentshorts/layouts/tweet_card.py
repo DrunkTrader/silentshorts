@@ -22,8 +22,8 @@ from silentshorts.paths import PROJECT_ROOT
 from silentshorts.render.ffmpeg_utils import METADATA_SCRUB, blurred_backdrop, video_encode_args
 
 FRAME_W, FRAME_H = 1080, 1920
-CARD = {"x": 48, "y": 380, "w": 984, "h": 1130}
-WINDOW = {"x": 72, "y": 696, "w": 936, "h": 526}
+CARD = {"x": 0, "y": 360, "w": 1080, "h": 1180}
+WINDOW = {"x": 44, "y": 684, "w": 992, "h": 558}
 LAYOUT_NAME = "tweet_card"
 HEADLINE_MAX = 90
 SKULL = "\U0001F480"
@@ -44,12 +44,12 @@ class TweetCardConfig:
     handle: str = "@yourchannel"
     avatar_path: Optional[str] = None
     show_badge: bool = False
-    show_stats: bool = False
+    show_stats: bool = True
     headline: str = ""
-    date_line: str = ""
-    retweets: int = 0
-    quote_tweets: int = 0
-    likes: int = 0
+    date_line: str = "10:03 AM · Apr 16, 2025 · Twitter for iPhone"
+    retweets: str = "6.8K"
+    quote_tweets: str = "792"
+    likes: str = "19.5K"
 
     @classmethod
     def from_env(cls, headline: str = "") -> "TweetCardConfig":
@@ -70,8 +70,6 @@ class TweetCardConfig:
                 continue
             if kind == "bool" and isinstance(value, bool):
                 values[name] = value
-            elif kind == "int" and isinstance(value, int) and not isinstance(value, bool):
-                values[name] = max(0, value)
             elif kind in ("str", "Optional[str]") and isinstance(value, str):
                 values[name] = value.strip()[:80]
         return cls(headline=headline, **values)

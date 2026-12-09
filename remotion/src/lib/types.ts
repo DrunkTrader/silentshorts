@@ -153,9 +153,9 @@ export const tweetCardPropsSchema = z.object({
   showStats: z.boolean(),
   headline: z.string(),
   dateLine: z.string(),
-  retweets: z.number().int().min(0),
-  quoteTweets: z.number().int().min(0),
-  likes: z.number().int().min(0),
+  retweets: z.string(),
+  quoteTweets: z.string(),
+  likes: z.string(),
   card: rectSchema,
   window: rectSchema,
 });

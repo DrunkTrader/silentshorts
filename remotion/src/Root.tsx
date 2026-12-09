@@ -79,14 +79,14 @@ const TWEET_CARD_DEFAULTS: TweetCardProps = {
   handle: "@yourchannel",
   avatar: null,
   showBadge: false,
-  showStats: false,
+  showStats: true,
   headline: "HE COULDN'T STAND AFTER THE DUEL BUT HIS RIVAL LET HIM LIVE \u{1F480}",
-  dateLine: "",
-  retweets: 0,
-  quoteTweets: 0,
-  likes: 0,
-  card: { x: 48, y: 380, w: 984, h: 1130 },
-  window: { x: 72, y: 696, w: 936, h: 526 },
+  dateLine: "10:03 AM · Apr 16, 2025 · Twitter for iPhone",
+  retweets: "6.8K",
+  quoteTweets: "792",
+  likes: "19.5K",
+  card: { x: 0, y: 360, w: 1080, h: 1180 },
+  window: { x: 44, y: 684, w: 992, h: 558 },
 };
 
 export const RemotionRoot: React.FC = () => {

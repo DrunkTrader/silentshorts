@@ -13,17 +13,10 @@ const FONT_STACK = `${HEADLINE_FONT}, "Noto Color Emoji", sans-serif`;
 const UI_FONT = `"Liberation Sans", Arial, Helvetica, sans-serif`;
 const YELLOW = "#FFD400";
 const MUTED = "#71767b";
-const CARD_FILL = "#0b0b0d";
-const CARD_STROKE = "#2f3336";
-const RADIUS = 36;
-const HOLE_RADIUS = 22;
-const PADDING = 32;
+const CARD_FILL = "#000";
+const DIVIDER = "#2f3336";
+const PADDING = 40;
 const MAX_LINES = 2;
-
-const roundedRect = (x: number, y: number, w: number, h: number, r: number): string =>
-  `M${x + r},${y}H${x + w - r}A${r},${r} 0 0 1 ${x + w},${y + r}V${y + h - r}` +
-  `A${r},${r} 0 0 1 ${x + w - r},${y + h}H${x + r}A${r},${r} 0 0 1 ${x},${y + h - r}` +
-  `V${y + r}A${r},${r} 0 0 1 ${x + r},${y}Z`;
 
 const wrap = (text: string, size: number, width: number): string[] => {
   const lines: string[] = [];
@@ -51,12 +44,6 @@ const fitHeadline = (text: string, width: number): { size: number; lines: string
   return { size: 34, lines: wrap(text, 34, width).slice(0, MAX_LINES) };
 };
 
-const formatCount = (n: number): string => {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
-  return String(n);
-};
-
 const Badge: React.FC = () => (
   <svg width="34" height="34" viewBox="0 0 24 24" style={{ marginLeft: 10, flexShrink: 0 }}>
     <circle cx="12" cy="12" r="11" fill="#1d9bf0" />
@@ -65,19 +52,18 @@ const Badge: React.FC = () => (
 );
 
 const ICONS = [
-  "M4 5h16v10H10l-4 4v-4H4z",
-  "M5 8h12l-3-3M19 16H7l3 3",
-  "M12 20s-7-4.6-7-10a4 4 0 0 1 7-2.4A4 4 0 0 1 19 10c0 5.4-7 10-7 10z",
-  "M7 4h10v16l-5-4-5 4z",
-  "M12 15V4M7.5 8.5L12 4l4.5 4.5M5 13v6h14v-6",
+  "M12 4C7.6 4 4 7.2 4 11.2c0 2.2 1.1 4.2 2.9 5.5V20l3.4-2.1c.5.1 1.1.2 1.7.2 4.4 0 8-3.2 8-7.2S16.4 4 12 4z",
+  "M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3",
+  "M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21.2l7.8-7.7 1-1.1a5.5 5.5 0 0 0 0-7.8z",
+  "M12 15V3M7 8l5-5 5 5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7",
 ];
 
 const Avatar: React.FC<{ src: string | null; name: string }> = ({ src, name }) => (
   <div
     style={{
-      width: 96,
-      height: 96,
-      borderRadius: 48,
+      width: 88,
+      height: 88,
+      borderRadius: 44,
       overflow: "hidden",
       flexShrink: 0,
       background: "linear-gradient(135deg,#3b82f6,#8b5cf6)",
@@ -87,7 +73,7 @@ const Avatar: React.FC<{ src: string | null; name: string }> = ({ src, name }) =
       color: "#fff",
       fontFamily: UI_FONT,
       fontWeight: 700,
-      fontSize: 44,
+      fontSize: 40,
     }}
   >
     {src ? <img src={src} style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : (name.trim()[0] ?? "?").toUpperCase()}
@@ -113,7 +99,8 @@ export const TweetCard: React.FC<TweetCardProps> = (props) => {
   }, [props.headline, textWidth, wait]);
 
   const footerTop = win.y + win.h;
-  const stats: Array<[number, string]> = [
+  const cardBottom = card.y + card.h;
+  const stats: Array<[string, string]> = [
     [props.retweets, "Retweets"],
     [props.quoteTweets, "Quote Tweets"],
     [props.likes, "Likes"],
@@ -125,25 +112,24 @@ export const TweetCard: React.FC<TweetCardProps> = (props) => {
         <path
           fillRule="evenodd"
           fill={CARD_FILL}
-          stroke={CARD_STROKE}
-          strokeWidth={2}
-          d={`${roundedRect(card.x, card.y, card.w, card.h, RADIUS)}${roundedRect(win.x, win.y, win.w, win.h, HOLE_RADIUS)}`}
+          d={`M${card.x},${card.y}h${card.w}v${card.h}h${-card.w}zM${win.x},${win.y}h${win.w}v${win.h}h${-win.w}z`}
         />
       </svg>
 
-      <div style={{ position: "absolute", left: card.x + PADDING, top: card.y + PADDING, width: textWidth, display: "flex", alignItems: "center", gap: 22 }}>
+      <div style={{ position: "absolute", left: card.x + PADDING, top: card.y + 36, width: textWidth, display: "flex", alignItems: "center", gap: 22 }}>
         <Avatar src={props.avatar} name={props.profileName} />
-        <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", color: "#fff", fontWeight: 700, fontSize: 42 }}>
+        <div style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
+          <div style={{ display: "flex", alignItems: "center", color: "#fff", fontWeight: 700, fontSize: 38 }}>
             <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{props.profileName}</span>
             {props.showBadge ? <Badge /> : null}
           </div>
-          <div style={{ color: MUTED, fontSize: 34 }}>{props.handle}</div>
+          <div style={{ color: MUTED, fontSize: 32 }}>{props.handle}</div>
         </div>
+        <div style={{ color: MUTED, fontSize: 40, fontWeight: 700, letterSpacing: 2, alignSelf: "flex-start", marginTop: 6 }}>...</div>
       </div>
 
       {fit ? (
-        <div style={{ position: "absolute", left: card.x + PADDING, top: card.y + 150, width: textWidth, fontFamily: FONT_STACK, fontWeight: 800, fontSize: fit.size, lineHeight: 1.18 }}>
+        <div style={{ position: "absolute", left: card.x + PADDING, top: card.y + 146, width: textWidth, fontFamily: FONT_STACK, fontWeight: 800, fontSize: fit.size, lineHeight: 1.18 }}>
           {fit.lines.map((line, i) => (
             <div key={i} style={{ color: i % 2 === 0 ? YELLOW : "#fff", whiteSpace: "nowrap" }}>
               {line}
@@ -152,29 +138,30 @@ export const TweetCard: React.FC<TweetCardProps> = (props) => {
         </div>
       ) : null}
 
-      <div style={{ position: "absolute", left: win.x + win.w - 22, top: win.y + 18, transform: "translateX(-100%)", color: "rgba(255,255,255,0.6)", fontSize: 26, fontWeight: 700, textShadow: "0 1px 4px rgba(0,0,0,0.8)" }}>
-        {props.handle}
-      </div>
-
-      <div style={{ position: "absolute", left: card.x + PADDING, top: footerTop + 22, width: textWidth, display: "flex", flexDirection: "column", gap: 18 }}>
-        <div style={{ color: "#fff", fontSize: 40, fontWeight: 700 }}>Like &amp; Subscribe Please</div>
-        {props.dateLine ? <div style={{ color: MUTED, fontSize: 28 }}>{props.dateLine}</div> : null}
+      <div style={{ position: "absolute", left: card.x + PADDING, top: footerTop, width: textWidth, height: cardBottom - footerTop, display: "flex", flexDirection: "column", color: MUTED, fontSize: 30 }}>
+        <div style={{ height: 72, display: "flex", alignItems: "center" }}>{props.dateLine}</div>
         {props.showStats ? (
-          <div style={{ display: "flex", gap: 32, color: MUTED, fontSize: 28, borderTop: `2px solid ${CARD_STROKE}`, paddingTop: 18 }}>
+          <div style={{ height: 88, display: "flex", alignItems: "center", gap: 36, borderTop: `2px solid ${DIVIDER}`, borderBottom: `2px solid ${DIVIDER}` }}>
             {stats.map(([n, label]) => (
               <span key={label}>
-                <b style={{ color: "#fff" }}>{formatCount(n)}</b> {label}
+                <b style={{ color: "#fff" }}>{n}</b> {label}
               </span>
             ))}
           </div>
-        ) : null}
-        <div style={{ display: "flex", justifyContent: "space-between", borderTop: `2px solid ${CARD_STROKE}`, paddingTop: 22 }}>
+        ) : (
+          <div style={{ borderTop: `2px solid ${DIVIDER}` }} />
+        )}
+        <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 28px" }}>
           {ICONS.map((d) => (
-            <svg key={d} width="44" height="44" viewBox="0 0 24 24" fill="none" stroke={MUTED} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <svg key={d} width="46" height="46" viewBox="0 0 24 24" fill="none" stroke={MUTED} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
               <path d={d} />
             </svg>
           ))}
         </div>
+      </div>
+
+      <div style={{ position: "absolute", left: win.x + win.w - 22, top: win.y + 18, transform: "translateX(-100%)", color: "rgba(255,255,255,0.6)", fontSize: 26, fontWeight: 700, textShadow: "0 1px 4px rgba(0,0,0,0.8)" }}>
+        {props.handle}
       </div>
     </AbsoluteFill>
   );
