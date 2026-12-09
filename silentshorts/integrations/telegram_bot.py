@@ -24,7 +24,7 @@ from silentshorts.layouts import tweet_card_config as card_cfg
 from silentshorts.pipeline import jsonfile
 from silentshorts.render.hooks import HOOK_STYLES
 from silentshorts.render.subtitles import CAPTION_PRESETS
-from silentshorts.selection.clip_selection import clip_rank
+from silentshorts.selection.clip_selection import CLIP_MAX_CEILING, CLIP_MIN_FLOOR, clip_rank
 from silentshorts.selection.manual_cut import MAX_SECONDS as CUT_MAX, MIN_SECONDS as CUT_MIN
 
 log = logging.getLogger("telegram_bot")
@@ -44,6 +44,11 @@ HELP = (
     "Tweet Card layout: the panel gets a Tweet card details button (headline, footer, date, stats, "
     "name, handle, badge, avatar). All of it is optional; Start or Skip uses your saved card and "
     "random stats.\n\n"
+    "Timestamps (panel button): Part of video, where the AI picks clips only inside start-end, or "
+    "Exact clips, one clip per range and no AI picking. Write 1:05-1:40, 65-100, 1m5s-1m40s, "
+    "from 2:10 or to 7:40; several ranges with commas or new lines. Put them after the link to "
+    "fill the panel: link 1:05-1:40, 3:12-3:50 (exact) or link from 2:10 to 7:40 (part). "
+    "Not saved in presets.\n\n"
     "/library - the split-screen videos, with delete buttons (imports the server folder first)\n"
     "Send a video with the caption /save <name> to add it to the library.\n"
     "/presets - list saved presets\n"
@@ -89,12 +94,16 @@ SPLIT_OPTIONS = {
 }
 DEFAULTS = {"cap": "default", "lay": "auto", "fmt": "vertical", "hook": "pill",
             "n": "auto", "len": "30-60", "lng": "auto", "hs": "hinglish", "priv": "private",
-            "spl": "off", "pos": "bottom", "rat": "50/50", "aud": "source", "off": "0", "src": None, "tc": {}}
+            "spl": "off", "pos": "bottom", "rat": "50/50", "aud": "source", "off": "0", "src": None, "tc": {},
+            "ts": None}
 NAME_BYTES = 32   # preset names ride in callback_data ("l:<name>", 64-byte cap)
 TITLE_CHARS = 100
 WHY_CHARS = 200
 CAPTION_CHARS = 1000   # Bot API caption limit is 1024
 MAX_OFFSET = 36000   # slot_split.MAX_OFFSET_SECONDS
+PART_MIN = 60        # app.MIN_RANGE_SECONDS
+MAX_RANGES = 10      # app.CLIP_RANGES_MAX
+MAX_TIME = 172800
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")   # a library item id
 _JOB_RE = re.compile(r"^[A-Za-z0-9-]{1,48}$")
 MAX_AHEAD = timedelta(days=60)      # scheduled uploads: furthest ahead
@@ -193,6 +202,101 @@ def parse_offset(text) -> Optional[str]:
     return f"{v:g}" if 0 <= v <= MAX_OFFSET else None   # also rejects NaN
 
 
+_CLOCK_RE = re.compile(r"\d+(?::\d+){1,2}(?:\.\d+)?|\d+(?:\.\d+)?")
+_UNITS_RE = re.compile(r"(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s?)?")
+_RANGE_SEP = re.compile(r"\s*(?:[-–—]|\bto\b)\s*", re.I)
+_RANGE_LIST = re.compile(r"[,;\n]+")
+def parse_time(text) -> Optional[float]:
+    """Seconds from "1:05", "1:02:03", "65", "65.5", "1m5s" or "1h2m3s", else None."""
+    tok = str(text or "").strip().lower()
+    if _CLOCK_RE.fullmatch(tok):
+        secs = parse_clock(tok)
+    else:
+        m = _UNITS_RE.fullmatch(tok)
+        if not m or not any(m.groups()):
+            return None
+        h, mi, se = (float(g) if g else 0.0 for g in m.groups())
+        secs = h * 3600 + mi * 60 + se
+    return secs if secs is not None and secs <= MAX_TIME else None
+def _span(piece, open_ok):
+    """``(start, end)`` of one range; a missing side is None (only when ``open_ok``)."""
+    shown = piece.strip()
+    had_from = bool(re.match(r"from\b", shown, re.I))
+    bits = _RANGE_SEP.split(re.sub(r"^from\b", "", shown, flags=re.I).strip())
+    if len(bits) > 2:
+        raise ValueError(f"\"{shown}\" has more than one start and end. Separate ranges with commas.")
+    if len(bits) == 1:
+        if not (had_from and open_ok):
+            raise ValueError(f"\"{shown}\" is not a range. Write it as start-end, like 1:05-1:40.")
+        bits.append("")
+    vals = []
+    for bit in bits:
+        bit = bit.strip()
+        v = parse_time(bit) if bit else None
+        if bit and v is None:
+            raise ValueError(f"I could not read \"{bit}\" as a time. Use 1:05, 1:02:03, 65 or 1m5s.")
+        vals.append(v)
+    start, end = vals
+    if start is None and end is None:
+        raise ValueError("Send a start, an end, or both.")
+    if (start is None or end is None) and not open_ok:
+        raise ValueError(f"\"{shown}\" needs both a start and an end.")
+    if start is not None and end is not None and end <= start:
+        raise ValueError(f"The end must come after the start ({fmt_duration(start)} to {fmt_duration(end)}).")
+    return start, end
+def parse_timestamps(text, mode) -> dict:
+    """``{"mode": "part", "start", "end"}`` (a missing side is None) or
+    ``{"mode": "exact", "ranges": [[start, end], ...]}`` sorted, from typed ranges.
+    Raises ValueError with a message that is safe to show."""
+    pieces = [p for p in _RANGE_LIST.split(str(text or "")) if p.strip()]
+    if not pieces:
+        raise ValueError("Send at least one range, like 1:05-1:40.")
+    if mode == "part":
+        if len(pieces) > 1:
+            raise ValueError("Part of video takes one range. For several clips use Exact clips.")
+        start, end = _span(pieces[0], True)
+        if start is not None and end is not None and end - start < PART_MIN:
+            raise ValueError(f"A part of the video must be at least {PART_MIN} seconds. For shorter "
+                             "clips use Exact clips.")
+        return {"mode": "part", "start": start, "end": end}
+    if len(pieces) > MAX_RANGES:
+        raise ValueError(f"At most {MAX_RANGES} clips at a time; you sent {len(pieces)}.")
+    ranges = sorted(list(_span(p, False)) for p in pieces)
+    for a, b in ranges:
+        if not CLIP_MIN_FLOOR <= b - a <= CLIP_MAX_CEILING:
+            raise ValueError(f"{fmt_duration(a)} to {fmt_duration(b)} is {b - a:g} s; each clip must "
+                             f"be {CLIP_MIN_FLOOR:g} to {CLIP_MAX_CEILING:g} seconds.")
+    for (a, b), (c, d) in zip(ranges, ranges[1:]):
+        if c < b:
+            raise ValueError(f"{fmt_duration(a)} to {fmt_duration(b)} overlaps "
+                             f"{fmt_duration(c)} to {fmt_duration(d)}.")
+    return {"mode": "exact", "ranges": ranges}
+def ts_line(s) -> str:
+    ts = s.get("ts")
+    if not ts:
+        return "Timestamps: off"
+    if ts["mode"] == "part":
+        a, b = ts.get("start"), ts.get("end")
+        if a is None:
+            return f"Part: to {fmt_duration(b)}"
+        return f"Part: from {fmt_duration(a)}" if b is None else f"Part: {fmt_duration(a)} to {fmt_duration(b)}"
+    first = ts["ranges"][0]
+    return f"Exact clips: {len(ts['ranges'])}, first {fmt_duration(first[0])} to {fmt_duration(first[1])}"
+def link_timestamps(text):
+    """``(ts, note)`` for the words around a link. "from 2:10 to 7:40" fills Part of
+    video, bare ranges fill Exact clips. Anything else is ignored; a note says so only
+    when it looked like times."""
+    rest = _URL_RE.sub(" ", text or "").strip()
+    if not rest:
+        return None, None
+    try:
+        return parse_timestamps(rest, "part" if re.match(r"(?:from|to)\b", rest, re.I) else "exact"), None
+    except ValueError as e:
+        if re.search(r"\d:\d", rest):
+            return None, f"Timestamps in your message were ignored: {e} Use the Timestamps button."
+        return None, None
+def _num(v) -> str:
+    return str(int(v)) if v == int(v) else f"{v:.3f}".rstrip("0")
 def clean_settings(s) -> dict:
     """Every key present with a value the current code offers (old presets may name
     a style that is gone). Split on forces vertical: the split renders 9:16 only."""
@@ -205,6 +309,7 @@ def clean_settings(s) -> dict:
                   if isinstance(src, dict) and isinstance(src.get("id"), str)
                   and _ID_RE.match(src["id"]) else None)
     out["tc"] = clean_tc(s.get("tc"))
+    out["ts"] = None
     out["spl"] = "on" if s.get("spl") == "on" else "off"
     if out["spl"] == "on" or out["lay"] == "tweet_card":
         out["fmt"] = "vertical"
@@ -341,15 +446,24 @@ def split_body(job_id, i, s) -> dict:
 def form_fields(s) -> dict:
     """The /api/process form fields for panel settings."""
     lo, hi = s["len"].split("-")
+    ts = s.get("ts")
+    exact = bool(ts) and ts["mode"] == "exact"
     f = {"output_format": s["fmt"], "layouts": s["lay"],
-         "clip_min_seconds": lo, "clip_max_seconds": hi,
          "captions": "false" if s["cap"] == "off" else s["cap"],
          "auto_hook": "false" if s["hook"] == "off" else "true",
          "language": s["lng"], "hindi_script": s["hs"]}
     if s["hook"] != "off":
         f["auto_hook_style"] = s["hook"]
-    if s["n"] != "auto":
-        f["target_clips"] = s["n"]
+    if not exact:
+        f.update(clip_min_seconds=lo, clip_max_seconds=hi)
+        if s["n"] != "auto":
+            f["target_clips"] = s["n"]
+    if exact:
+        f["clip_ranges"] = json.dumps(ts["ranges"])
+    elif ts:
+        for key, value in (("source_start", ts.get("start")), ("source_end", ts.get("end"))):
+            if value is not None:
+                f[key] = _num(value)
     if tc_payload(s):
         f["tweet_card"] = tc_payload(s)
     return f
@@ -692,7 +806,8 @@ class IntakeBot:
         url = extract_url(text)
         if not url:
             return await self._say(c, chat_id, self._help())
-        await self._open_panel(c, chat_id, {"url": url})
+        ts, note = link_timestamps(text)
+        await self._open_panel(c, chat_id, {"url": url}, ts, note)
 
     # --- settings panel -------------------------------------------------
     def _panels(self, chat_id) -> dict:
@@ -715,8 +830,12 @@ class IntakeBot:
             lines[list(OPTIONS).index("fmt")] += " (split screen needs it)"
         elif s["lay"] == "tweet_card":
             lines[list(OPTIONS).index("fmt")] += " (Tweet Card needs it)"
+        if (s.get("ts") or {}).get("mode") == "exact":
+            for key in ("n", "len"):
+                lines[list(OPTIONS).index(key)] += " (exact clips)"
         if s["lay"] == "tweet_card":
             lines.append(tc_line(s))
+        lines.append(ts_line(s))
         lines.append(IntakeBot.split_line(s))
         note = f"\n\n⚠️ {panel['note']}" if panel.get("note") else ""
         return f"New job: {what}\n\n" + "\n".join(lines) + note + "\n\nPick options, then press Start."
@@ -733,6 +852,7 @@ class IntakeBot:
     def panel_keyboard(s):
         opts = [_btn(f"{label}: {_label(s[k])}", f"m:{k}") for k, (label, _) in OPTIONS.items()]
         opts.append(_btn(f"Split screen: {s['spl']}", "m:spl"))
+        opts.append(_btn(f"Timestamps: {(s.get('ts') or {}).get('mode', 'off')}", "m:ts"))
         start = [_btn("▶️ Start", "go")]
         if s["lay"] == "tweet_card":
             start.append(_btn("🐦 Tweet card details", "m:tc"))
@@ -781,6 +901,12 @@ class IntakeBot:
         return rows + _rows(opts, 2) + [[_btn("« Back", "m:")]]
 
     @staticmethod
+    def ts_keyboard(s):
+        mode = (s.get("ts") or {}).get("mode")
+        return [[_btn(("✓ " if mode == "part" else "") + "Part of video", "sw:p")],
+                [_btn(("✓ " if mode == "exact" else "") + "Exact clips", "sw:x")],
+                [_btn("Clear", "ts:c")], [_btn("« Back", "m:")]]
+    @staticmethod
     def source_keyboard():
         return [[_btn("📚 Library", "sl")], [_btn("📤 Send a video", "sw:v")],
                 [_btn("🔗 Send a link", "sw:u")], [_btn("« Back", "m:spl")]]
@@ -818,9 +944,12 @@ class IntakeBot:
             panel["note"] = (f"The split-screen video {s['src']['name']} is no longer in the "
                              "library, so split screen is off for this run.")
 
-    async def _open_panel(self, c, chat_id, src):
+    async def _open_panel(self, c, chat_id, src, ts=None, note=None):
         panel = {"src": src, "s": self._start_settings(chat_id)}
         await self._check_split_src(c, panel)
+        panel["s"]["ts"] = ts
+        if note and not panel.get("note"):
+            panel["note"] = note
         mid = await self._say(c, chat_id, self.panel_text(panel), self.panel_keyboard(panel["s"]))
         if mid is None:
             return
@@ -880,7 +1009,7 @@ class IntakeBot:
                 kb = self.option_keyboard(s, arg)
             else:
                 kb = {"spl": lambda: self.split_keyboard(s), "tc": lambda: self.tc_keyboard(s),
-                      "src": self.source_keyboard}.get(arg, lambda: self.panel_keyboard(s))()
+                      "ts": lambda: self.ts_keyboard(s), "src": self.source_keyboard}.get(arg, lambda: self.panel_keyboard(s))()
             await self._keys(c, chat_id, mid, kb)
         elif head == "s":
             key, _, val = arg.partition(":")
@@ -927,6 +1056,14 @@ class IntakeBot:
                 "u": ("split_link", "Send the link of the extra video. The server downloads the start "
                                     "of it into your library (see /library)."),
                 "o": ("split_offset", "Send the start offset in the extra video, in seconds (0 or more)."),
+                "p": ("ts_part", "Send the part of the video to clip as start-end, like 2:10-7:40. "
+                                 "Send from 2:10 for everything after it, or to 7:40 for everything "
+                                 f"before it. At least {PART_MIN} seconds. The AI picks its clips only "
+                                 "inside it. Times: 1:05, 1:02:03, 65 or 1m5s."),
+                "x": ("ts_exact", "Send the exact clips as start-end ranges, like 1:05-1:40, 3:12-3:50 "
+                                  "(commas or new lines between them). One clip per range, no AI "
+                                  f"picking; each {CLIP_MIN_FLOOR:g} to {CLIP_MAX_CEILING:g} seconds, up to "
+                                  f"{MAX_RANGES}, not overlapping. Times: 1:05, 1:02:03, 65 or 1m5s."),
             }.get(arg, (None, None))
             if kind:
                 self.data["awaiting"][str(chat_id)] = {"kind": kind, "panel": str(mid)}
@@ -940,6 +1077,14 @@ class IntakeBot:
             await self._say(c, chat_id, TC_PROMPTS[arg])
         elif head == "tc":
             return await self._tc_action(c, chat_id, mid, panel, arg)
+        elif head == "ts":
+            if arg != "c":
+                return None
+            s["ts"] = None
+            panel.pop("note", None)
+            self._save()
+            await self._redraw(c, chat_id, mid, panel, self.ts_keyboard(s))
+            return "Timestamps cleared."
         elif head == "ld":
             if not self._presets_of(chat_id):
                 return "No presets yet. Use Save as preset first."
@@ -948,7 +1093,9 @@ class IntakeBot:
             saved = self._presets_of(chat_id).get(arg)
             if saved is None:
                 return "That preset is gone."
+            ts = s.get("ts")
             panel["s"] = clean_settings(saved)
+            panel["s"]["ts"] = ts
             await self._check_split_src(c, panel)
             self._save()
             await self._redraw(c, chat_id, mid, panel)
@@ -972,11 +1119,13 @@ class IntakeBot:
             await self._edit(c, chat_id, mid, self.panel_text(panel).rsplit("\n\n", 1)[0]
                              + "\n\nStarting...")
             status = await self._start(c, chat_id, panel)
-            if status == 400 and tc_payload(s):
-                panel["note"] = "The server refused the card details. Fix them, or use Skip, use defaults."
+            if status == 400 and (tc_payload(s) or s.get("ts")):
+                panel["note"] = ("The server refused it (see the message above). Fix the timestamps or "
+                                 "the other settings, then press Start again." if s.get("ts") else
+                                 "The server refused the card details. Fix them, or use Skip, use defaults.")
                 self._panels(chat_id)[str(mid)] = panel
                 self._save()
-                await self._redraw(c, chat_id, mid, panel, self.tc_keyboard(s))
+                await self._redraw(c, chat_id, mid, panel, None if s.get("ts") else self.tc_keyboard(s))
         return None
 
     async def _tc_action(self, c, chat_id, mid, panel, arg):
@@ -1030,6 +1179,8 @@ class IntakeBot:
             return await self._say(c, chat_id, "That panel is gone; nothing saved.")
         if str(waiting.get("kind")).startswith("tc_"):
             return await self._tc_answer(c, chat_id, waiting, panel, text)
+        if str(waiting.get("kind")).startswith("ts_"):
+            return await self._ts_answer(c, chat_id, waiting, panel, text)
         if waiting.get("kind") == "split_offset":
             off = parse_offset(text)
             if off is None:
@@ -1044,14 +1195,29 @@ class IntakeBot:
             return await self._say(c, chat_id, "That name is empty once cleaned. Press Save as preset again.")
         if name in self._presets_of(chat_id):
             self.data["awaiting"][str(chat_id)] = {"kind": "overwrite", "name": name,
-                                                   "s": copy.deepcopy(panel["s"])}
+                                                   "s": {**copy.deepcopy(panel["s"]), "ts": None}}
             self._save()
             return await self._say(c, chat_id, f"A preset named {name} exists. Overwrite it?",
                                    [[_btn("Yes, overwrite", "ow:y"), _btn("No", "ow:n")]])
-        self._presets_of(chat_id)[name] = copy.deepcopy(panel["s"])
+        self._presets_of(chat_id)[name] = {**copy.deepcopy(panel["s"]), "ts": None}
         self._save()
         await self._say(c, chat_id, f"Saved preset {name}.")
 
+    async def _ts_answer(self, c, chat_id, waiting, panel, text):
+        try:
+            ts = parse_timestamps(text, waiting["kind"][3:])
+        except ValueError as e:
+            return await self._say(c, chat_id, f"{e} Nothing changed. Press Timestamps to try again.")
+        old = panel["s"].get("ts")
+        panel["s"]["ts"] = ts
+        panel.pop("note", None)
+        self._save()
+        await self._redraw(c, chat_id, int(waiting["panel"]), panel, self.ts_keyboard(panel["s"]))
+        extra = (" Part of video and Exact clips exclude each other, so the other one is cleared."
+                 if old and old["mode"] != ts["mode"] else "")
+        if ts["mode"] == "exact":
+            extra += " Clips and Length are ignored."
+        await self._say(c, chat_id, f"Done. {ts_line(panel['s'])}.{extra}")
     async def _tc_done(self, c, chat_id, waiting, panel, text):
         panel.pop("note", None)
         self._save()
