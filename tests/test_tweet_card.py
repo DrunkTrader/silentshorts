@@ -1,0 +1,69 @@
+import json
+
+import pytest
+
+from silentshorts.layouts import tweet_card
+
+
+def test_defaults_are_a_placeholder_with_no_fake_signals():
+    cfg = tweet_card.TweetCardConfig()
+    props = cfg.props()
+    assert props["showBadge"] is False
+    assert props["showStats"] is False
+    assert (props["retweets"], props["quoteTweets"], props["likes"]) == (0, 0, 0)
+    assert props["avatar"] is None
+    assert props["dateLine"] == ""
+    assert props["profileName"] == "Your Channel"
+    assert props["handle"] == "@yourchannel"
+
+
+def test_env_config_opts_in_per_field_and_ignores_junk(monkeypatch):
+    monkeypatch.setenv("TWEET_CARD_CONFIG", json.dumps({
+        "profile_name": "Clip Lab", "handle": "@cliplab", "show_badge": True,
+        "show_stats": "yes", "likes": -5, "retweets": 1200, "headline": "ignored", "bogus": 1,
+    }))
+    cfg = tweet_card.TweetCardConfig.from_env(headline="H")
+    assert cfg.profile_name == "Clip Lab" and cfg.handle == "@cliplab"
+    assert cfg.show_badge is True
+    assert cfg.show_stats is False
+    assert cfg.likes == 0 and cfg.retweets == 1200
+    assert cfg.headline == "H"
+
+
+@pytest.mark.parametrize("raw", ["", "{not json", "[1, 2]"])
+def test_bad_env_config_falls_back_to_defaults(monkeypatch, raw):
+    monkeypatch.setenv("TWEET_CARD_CONFIG", raw)
+    assert tweet_card.TweetCardConfig.from_env() == tweet_card.TweetCardConfig()
+
+
+def test_avatar_is_inlined_only_for_small_local_images(tmp_path):
+    png = tmp_path / "a.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 10)
+    txt = tmp_path / "a.txt"
+    txt.write_text("x")
+    assert tweet_card.TweetCardConfig(avatar_path=str(png)).avatar_data_uri().startswith("data:image/png;base64,")
+    assert tweet_card.TweetCardConfig(avatar_path=str(txt)).avatar_data_uri() is None
+    assert tweet_card.TweetCardConfig(avatar_path="http://example.com/a.png").avatar_data_uri() is None
+    assert tweet_card.TweetCardConfig(avatar_path=str(tmp_path / "missing.png")).avatar_data_uri() is None
+
+
+def test_window_is_16_9_inside_the_card_inside_the_frame():
+    w, c = tweet_card.WINDOW, tweet_card.CARD
+    assert abs(w["w"] / w["h"] - 16 / 9) < 0.01
+    assert c["x"] <= w["x"] and w["x"] + w["w"] <= c["x"] + c["w"]
+    assert c["y"] < w["y"] and w["y"] + w["h"] < c["y"] + c["h"]
+    assert c["x"] + c["w"] <= tweet_card.FRAME_W and c["y"] + c["h"] <= tweet_card.FRAME_H
+
+
+def test_caption_margin_keeps_captions_inside_the_window():
+    margin_px = tweet_card.caption_margin_v() * tweet_card.FRAME_H / tweet_card.ASS_PLAY_RES_Y
+    window_bottom = tweet_card.WINDOW["y"] + tweet_card.WINDOW["h"]
+    caption_bottom = tweet_card.FRAME_H - margin_px
+    assert tweet_card.WINDOW["y"] < caption_bottom < window_bottom
+
+
+def test_enabled_reads_the_job_env(monkeypatch):
+    monkeypatch.delenv("TWEET_CARD", raising=False)
+    assert not tweet_card.enabled()
+    monkeypatch.setenv("TWEET_CARD", "1")
+    assert tweet_card.enabled()

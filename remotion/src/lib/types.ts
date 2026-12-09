@@ -137,3 +137,27 @@ export const shortVideoPropsSchema = z.object({
   hook: hookConfigSchema.nullable(),
   effects: effectsConfigSchema.nullable(),
 });
+
+const rectSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  w: z.number().positive(),
+  h: z.number().positive(),
+});
+
+export const tweetCardPropsSchema = z.object({
+  profileName: z.string(),
+  handle: z.string(),
+  avatar: z.string().nullable(),
+  showBadge: z.boolean(),
+  showStats: z.boolean(),
+  headline: z.string(),
+  dateLine: z.string(),
+  retweets: z.number().int().min(0),
+  quoteTweets: z.number().int().min(0),
+  likes: z.number().int().min(0),
+  card: rectSchema,
+  window: rectSchema,
+});
+
+export type TweetCardProps = z.infer<typeof tweetCardPropsSchema>;

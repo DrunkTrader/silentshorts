@@ -1,8 +1,10 @@
 import React from "react";
 import { Composition } from "remotion";
 import { ShortVideo } from "./compositions/ShortVideo";
+import { TweetCard } from "./compositions/TweetCard";
 import type { ShortVideoProps } from "./lib/types";
-import { shortVideoPropsSchema } from "./lib/types";
+import { shortVideoPropsSchema, tweetCardPropsSchema } from "./lib/types";
+import type { TweetCardProps } from "./lib/types";
 
 const DEFAULT_PROPS: ShortVideoProps = {
   videoUrl: "",
@@ -72,6 +74,21 @@ const DEFAULT_PROPS: ShortVideoProps = {
   },
 };
 
+const TWEET_CARD_DEFAULTS: TweetCardProps = {
+  profileName: "Your Channel",
+  handle: "@yourchannel",
+  avatar: null,
+  showBadge: false,
+  showStats: false,
+  headline: "HE COULDN'T STAND AFTER THE DUEL BUT HIS RIVAL LET HIM LIVE \u{1F480}",
+  dateLine: "",
+  retweets: 0,
+  quoteTweets: 0,
+  likes: 0,
+  card: { x: 48, y: 380, w: 984, h: 1130 },
+  window: { x: 72, y: 696, w: 936, h: 526 },
+};
+
 export const RemotionRoot: React.FC = () => {
   return (
     <>
@@ -90,6 +107,16 @@ export const RemotionRoot: React.FC = () => {
           width: props.width,
           height: props.height,
         })}
+      />
+      <Composition
+        id="TweetCard"
+        schema={tweetCardPropsSchema}
+        component={TweetCard}
+        durationInFrames={1}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={TWEET_CARD_DEFAULTS}
       />
     </>
   );
