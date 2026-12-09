@@ -4,7 +4,7 @@ import { ShortVideo } from "./compositions/ShortVideo";
 import { TweetCard } from "./compositions/TweetCard";
 import type { ShortVideoProps } from "./lib/types";
 import { shortVideoPropsSchema, tweetCardPropsSchema } from "./lib/types";
-import type { TweetCardProps } from "./lib/types";
+import { TWEET_CARD_DEFAULTS } from "./lib/tweetCardDefaults";
 
 const DEFAULT_PROPS: ShortVideoProps = {
   videoUrl: "",
@@ -72,21 +72,6 @@ const DEFAULT_PROPS: ShortVideoProps = {
       },
     ],
   },
-};
-
-const TWEET_CARD_DEFAULTS: TweetCardProps = {
-  profileName: "Your Channel",
-  handle: "@yourchannel",
-  avatar: null,
-  showBadge: false,
-  showStats: true,
-  headline: "HE COULDN'T STAND AFTER THE DUEL BUT HIS RIVAL LET HIM LIVE \u{1F480}",
-  dateLine: "10:03 AM · Apr 16, 2025 · Twitter for iPhone",
-  retweets: "6.8K",
-  quoteTweets: "792",
-  likes: "19.5K",
-  card: { x: 0, y: 360, w: 1080, h: 1200 },
-  window: { x: 44, y: 684, w: 992, h: 558 },
 };
 
 export const RemotionRoot: React.FC = () => {

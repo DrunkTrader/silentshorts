@@ -13,6 +13,7 @@ from scenedetect import open_video, SceneManager
 from scenedetect.detectors import ContentDetector
 from ultralytics import YOLO
 import torch
+import contextlib
 import os
 import tempfile
 import math
@@ -1413,6 +1414,7 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
         return None
     if not transcript or not transcript.get('segments'):
         return None  # silent video: nothing to caption
+    fonts_stack = contextlib.ExitStack()
     try:
         from silentshorts.render import subtitles as _subs
         style = _subs.auto_caption_style(os.environ.get("AUTO_CAPTION_PRESET"))
@@ -1454,13 +1456,18 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
         sidecar = _layouts.read(clip_path)
         if split_ranges is None:
             split_ranges = _layouts.split_ranges(sidecar)
-        margin = tweet_card.margin_for(sidecar)
-        if margin is not None:
-            style = {**style, "font_size": round(style["font_size"] * tweet_card.CAPTION_FONT_SCALE)}
+        card_cfg = tweet_card.config_for(sidecar)
+        card_args, fonts_dir = {}, None
+        if card_cfg is not None:
+            font_name, fonts_dir = fonts_stack.enter_context(tweet_card.caption_fonts(card_cfg))
+            card_args = {**tweet_card.caption_kwargs(card_cfg), "font_name": font_name}
+            style = {**style, **{k: card_args.pop(k) for k in (
+                "font_name", "max_chars", "font_color", "highlight_color", "border_color",
+                "border_width", "effect", "uppercase")}, "font_size": card_args.pop("fontsize"),
+                     "reveal": False, "shadow": 0, "base_opacity": 1.0}
         if not _subs.generate_ass(
                 transcript, clip_start, clip_end, ass_path,
-                split_ranges=split_ranges,
-                **({} if margin is None else {"margin_v": margin}),
+                split_ranges=split_ranges, **card_args,
                 max_chars=style["max_chars"], max_duration=style["max_duration"],
                 alignment=style["alignment"], fontsize=style["font_size"],
                 font_name=style["font_name"], font_color=style["font_color"],
@@ -1488,7 +1495,7 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
                 alignment=style["alignment"], fontsize=style["font_size"],
                 font_name=style["font_name"], font_color=style["font_color"],
                 border_color=style["border_color"], border_width=style["border_width"],
-                mark=marked)
+                mark=marked, fonts_dir=fonts_dir)
         except Exception:
             if marked and os.path.exists(marked[2]):
                 os.remove(marked[2])  # never serve a half-written wm_ copy
@@ -1499,6 +1506,8 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
         print(f"   ⚠️ Auto-captions failed ({type(e).__name__}: {e}) — "
               f"delivering the clip without them.")
         return None
+    finally:
+        fonts_stack.close()
 
 
 def auto_hook_clip(clip_path, clip, captions=None, mark=False):
@@ -1588,14 +1597,14 @@ def auto_hook_clip(clip_path, clip, captions=None, mark=False):
         return None
 
 
-def card_headline(clip, transcript, start, end):
+def card_headline(clip, transcript, start, end, emoji="\U0001F480"):
     """The Tweet Card headline for one clip, written the way the hook is: one
     call through the configured LLM backend (_run_gemini_stage). Any failure
     keeps the clip's own hook text, clamped, so the card never blocks a clip."""
     from silentshorts.layouts import tweet_card
     from silentshorts.selection.hook_grounding import clip_words
     summary = clip.get('viral_hook_text') or clip.get('video_title_for_youtube_short') or ''
-    fallback = tweet_card.clamp_headline(summary)
+    fallback = tweet_card.clamp_headline(summary, emoji)
     try:
         language = str((transcript or {}).get('language') or 'unknown')
         if llm_backend.active():
@@ -1609,7 +1618,7 @@ def card_headline(clip, transcript, start, end):
         prompt = tweet_card.headline_prompt(
             clip_words(transcript, start, end), summary, language)
         parsed, _ = _run_gemini_stage(client, model_name, prompt, tweet_card.headline_schema())
-        return tweet_card.clamp_headline(parsed.get('headline')) or fallback
+        return tweet_card.clamp_headline(parsed.get('headline'), emoji) or fallback
     except Exception as e:
         print(f"   ⚠️ Tweet Card headline failed ({type(e).__name__}: {e}) — using the hook text.")
         return fallback
@@ -3315,8 +3324,11 @@ if __name__ == '__main__':
                     from silentshorts.layouts import tweet_card
                     card = None
                     if tweet_card.enabled() and output_format in ("auto", "vertical"):
-                        card = tweet_card.TweetCardConfig.from_env(
-                            headline=card_headline(clip, transcript, start, end))
+                        card_config = tweet_card.load_config()
+                        card = tweet_card.build_card(
+                            card_config,
+                            lambda: card_headline(clip, transcript, start, end, emoji=""),
+                            seed=f"{os.path.basename(os.path.abspath(output_dir))}:{i}")
                     with timing.step("reframe"):
                         success = render_clip(clip_temp_path, clip_final_path, output_format,
                                               subtitle_band=source_subtitle_band, card=card)
