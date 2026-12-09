@@ -28,6 +28,11 @@ def _lines_before(transcript, t, max_chars=LINES_CHARS):
     return " ".join(segs)[-max_chars:].strip()
 
 
+def _lines_within(transcript, start, end, max_chars=2 * LINES_CHARS):
+    segs = [str(g.get("text") or "").strip() for g in (transcript or {}).get("segments", [])
+            if float(g.get("end", 0)) > start and float(g.get("start", 0)) < end
+            and str(g.get("text") or "").strip()]
+    return " ".join(segs)[:max_chars].strip()
 def _generic(clip, video_title, chapter):
     at = f"{int(float(clip['start']) // 60)}:{int(float(clip['start']) % 60):02d}"
     base = (chapter or video_title or "").strip()
@@ -36,9 +41,11 @@ def _generic(clip, video_title, chapter):
                  "video_description_for_tiktok": title, "video_description_for_instagram": title})
 
 
-def fill_silent_copy(clips, run_stage, video_title, chapters=None, transcript=None, language="en"):
+def fill_silent_copy(clips, run_stage, video_title, chapters=None, transcript=None, language="en",
+                     within=False):
     """Fill the copy fields of ``clips`` in place. ``run_stage(prompt, schema)``
-    returns ``(parsed_dict, cost)``; returns the cost list for the caller."""
+    returns ``(parsed_dict, cost)``; returns the cost list for the caller.
+    ``within`` also sends what is said inside each clip (clips a user picked)."""
     from silentshorts.selection import gemini_worker
 
     if not clips:
@@ -49,6 +56,8 @@ def fill_silent_copy(clips, run_stage, video_title, chapters=None, transcript=No
         ctx.append({"index": i, "chapter": chapter,
                     "previous_lines": _lines_before(transcript, float(c["start"])),
                     "seconds": round(float(c["end"]) - float(c["start"]))})
+        if within:
+            ctx[-1]["spoken_in_clip"] = _lines_within(transcript, float(c["start"]), float(c["end"]))
     prompt = gemini_worker.SILENT_COPY_PROMPT_TEMPLATE.format(
         video_title=str(video_title or "")[:200], language=language,
         clips_json=json.dumps(ctx, ensure_ascii=False))

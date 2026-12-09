@@ -94,7 +94,8 @@ LANGUAGE: {language}
 For each clip in CLIPS_JSON write, in {language}: `viral_hook_text` (at most 8
 words), `video_title_for_youtube_short` (at most 100 characters),
 `video_description_for_tiktok` and `video_description_for_instagram` (one or two
-sentences with a few hashtags). Each clip has `chapter` (the chapter of the
+sentences with a few hashtags). When a clip has `spoken_in_clip` (the words said
+inside it), base its copy on them. Each clip has `chapter` (the chapter of the
 video it falls in, may be empty), `previous_lines` (what was said just before it,
 may be empty) and `seconds` (its length).
 

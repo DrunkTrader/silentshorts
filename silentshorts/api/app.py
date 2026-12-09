@@ -537,6 +537,62 @@ def _parse_source_range(start, end):
 MIN_RANGE_SECONDS = 60
 # An open-ended range on a source nobody probed: far past any video.
 UNKNOWN_SPAN_SECONDS = 24 * 3600
+CLIP_RANGES_MAX = 10
+def _parse_clip_ranges(raw):
+    """The ``clip_ranges`` field (JSON text or a list of ``[start, end]`` seconds)
+    as sorted ``[[start, end], ...]``, or None when none were sent. Raises 400
+    for more than CLIP_RANGES_MAX ranges, a clip outside the clip length limits,
+    or overlapping ranges."""
+    if raw in (None, ""):
+        return None
+    try:
+        data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+    except ValueError:
+        data = None
+    bad = HTTPException(status_code=400,
+                        detail="clip_ranges must be a JSON list of [start, end] seconds.")
+    if not isinstance(data, list) or not data:
+        raise bad
+    if len(data) > CLIP_RANGES_MAX:
+        raise HTTPException(status_code=400,
+                            detail=f"clip_ranges takes at most {CLIP_RANGES_MAX} ranges.")
+    lo, hi = clip_selection.CLIP_MIN_FLOOR, clip_selection.CLIP_MAX_CEILING
+    pairs = []
+    for item in data:
+        if not (isinstance(item, (list, tuple)) and len(item) == 2 and all(
+                isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                for v in item)):
+            raise bad
+        start, end = float(item[0]), float(item[1])
+        if start < 0 or end <= start:
+            raise HTTPException(status_code=400, detail=(
+                f"clip_ranges: {start:g}-{end:g} must start at 0 or later and end after it starts."))
+        if not lo <= end - start <= hi:
+            raise HTTPException(status_code=400, detail=(
+                f"Each exact clip must be {lo:g} to {hi:g} seconds long; "
+                f"{start:g}-{end:g} is {end - start:g}."))
+        pairs.append([round(start, 3), round(end, 3)])
+    pairs.sort()
+    for a, b in zip(pairs, pairs[1:]):
+        if b[0] < a[1]:
+            raise HTTPException(status_code=400, detail=(
+                f"clip_ranges overlap: {a[0]:g}-{a[1]:g} and {b[0]:g}-{b[1]:g}."))
+    return pairs
+def check_clip_ranges_fit(ranges, duration_s):
+    """400 when a range ends past the source (``duration_s`` 0: not probed)."""
+    if duration_s and ranges[-1][1] > duration_s + 0.5:
+        raise HTTPException(status_code=400, detail=(
+            f"clip_ranges reach {ranges[-1][1]:g} s but the video is only {duration_s:.0f} s long."))
+def clip_ranges_cover(ranges, duration_s=0.0):
+    """``(start, end)`` of the stretch holding every exact clip: what is billed
+    and cut. Widened to MIN_RANGE_SECONDS, inside the source when it is known."""
+    start, end = ranges[0][0], ranges[-1][1]
+    if end - start < MIN_RANGE_SECONDS:
+        end = start + MIN_RANGE_SECONDS
+        if duration_s and end > duration_s:
+            end = duration_s
+            start = max(0.0, end - MIN_RANGE_SECONDS)
+    return start, end
 
 # URL probes made for the dashboard's cost line, reused by /api/process when
 # the user submits the same link: (owner, url) -> (monotonic, minutes).
@@ -585,7 +641,7 @@ def estimate_outcome(plan, source_minutes, remaining, processed_before):
 
 
 async def reserve_process_minutes(request, url, input_path, job_id, max_minutes=None,
-                                  source_range=None):
+                                  source_range=None, clip_ranges=None):
     """Meter a managed /api/process request.
 
     Returns (user_id, priority, reservation_id, plan, partial).
@@ -628,7 +684,7 @@ async def reserve_process_minutes(request, url, input_path, job_id, max_minutes=
     _begin_submission(job_id, user.id)
     try:
         return await _reserve_after_job_limit(request, user, url, input_path, job_id,
-                                              max_minutes, source_range, priority)
+                                              max_minutes, source_range, priority, clip_ranges)
     except BaseException:
         _end_submission(job_id)
         raise
@@ -658,7 +714,7 @@ def _submissions_in_flight(owner_id) -> int:
 
 
 async def _reserve_after_job_limit(request, user, url, input_path, job_id, max_minutes,
-                                   source_range, priority):
+                                   source_range, priority, clip_ranges=None):
     """The rest of reserve_process_minutes, once the job limit admitted it."""
 
     # Out of minutes -> 402 before probing. The probe is a real yt-dlp metadata
@@ -724,6 +780,9 @@ async def _reserve_after_job_limit(request, user, url, input_path, job_id, max_m
     request.state.skip_statics = bool(url) and _metering.pop_statics_bot_checked(url)
 
     # A stretch picked in the dashboard: only that part is billed and cut.
+    if clip_ranges:
+        check_clip_ranges_fit(clip_ranges, probed * 60.0)
+        source_range = clip_ranges_cover(clip_ranges, probed * 60.0)
     chosen = plan_source_range(probed, source_range)
     if chosen is not None:
         chosen_minutes = _cloud_config.billable_minutes(
@@ -4308,6 +4367,7 @@ async def process_endpoint(
     max_minutes: Optional[str] = Form(None),
     source_start: Optional[str] = Form(None),
     source_end: Optional[str] = Form(None),
+    clip_ranges: Optional[str] = Form(None),
     language: Optional[str] = Form(None),
     hindi_script: Optional[str] = Form(None),
     tweet_card_json: Optional[str] = Form(None, alias="tweet_card"),
@@ -4345,6 +4405,7 @@ async def process_endpoint(
         max_minutes = body.get("max_minutes")
         source_start = body.get("source_start")
         source_end = body.get("source_end")
+        clip_ranges = body.get("clip_ranges")
         language = body.get("language")
         hindi_script = body.get("hindi_script")
         tweet_card_json = body.get("tweet_card")
@@ -4359,6 +4420,11 @@ async def process_endpoint(
     elif not isinstance(layouts, list):
         layouts = []
 
+    clip_ranges = _parse_clip_ranges(clip_ranges)
+    source_range = _parse_source_range(source_start, source_end)
+    if clip_ranges and source_range:
+        raise HTTPException(status_code=400, detail=(
+            "clip_ranges and source_start / source_end cannot be combined."))
     # A bad per-job card config is the caller's mistake: 400 before any work.
     card_scope = card_job = None
     if tweet_card_json not in (None, ""):
@@ -4600,6 +4666,8 @@ async def process_endpoint(
         cmd.extend(["-i", input_path])
 
     cmd.extend(["-o", job_output_dir])
+    if clip_ranges:
+        cmd.extend(["--clip-ranges", json.dumps(clip_ranges)])
     if output_format and output_format != "auto":
         cmd.extend(["--format", output_format])
 
@@ -4609,13 +4677,16 @@ async def process_endpoint(
     # A refusal (402 quota, 429 job limit, 400 unreadable source) deletes the
     # source it was handed instead of leaving up to MAX_FILE_SIZE_MB on disk
     # until the retention sweep; an agent upload goes back to its slot.
-    source_range = _parse_source_range(source_start, source_end)
     try:
         user_id, priority, reservation_id, user_plan, partial = await reserve_process_minutes(
-            request, url, input_path, job_id, max_minutes=max_minutes, source_range=source_range)
-        if partial is None and reservation_id is None and source_range:
-            partial = unmetered_partial(
-                source_range, 0.0 if url or not input_path else _media_duration_seconds(input_path))
+            request, url, input_path, job_id, max_minutes=max_minutes, source_range=source_range,
+            **({"clip_ranges": clip_ranges} if clip_ranges else {}))
+        if partial is None and reservation_id is None and (source_range or clip_ranges):
+            duration = 0.0 if url or not input_path else _media_duration_seconds(input_path)
+            if clip_ranges:
+                check_clip_ranges_fit(clip_ranges, duration)
+                source_range = clip_ranges_cover(clip_ranges, duration)
+            partial = unmetered_partial(source_range, duration)
     except BaseException:
         _discard_rejected_source(input_path, job_output_dir,
                                  upload_slot=upload_slot, upload_id=upload_id)

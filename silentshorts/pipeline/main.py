@@ -739,7 +739,7 @@ def probe_media_duration(path):
         return 0.0
 
 
-def cap_source_duration(input_video, max_minutes, safety=False, start_seconds=0.0):
+def cap_source_duration(input_video, max_minutes, safety=False, start_seconds=0.0, precise=False):
     """Cut ``input_video`` down to its first ``max_minutes`` minutes, in place.
 
     With ``start_seconds`` (``SOURCE_START_SECONDS``: a stretch the user picked
@@ -757,7 +757,9 @@ def cap_source_duration(input_video, max_minutes, safety=False, start_seconds=0.
 
     Stream copy first (seconds, no quality loss; the cut lands on a packet
     boundary a fraction of a second past N). If the container refuses a copy
-    the fallback re-encodes, which is slow but rare.
+    the fallback re-encodes, which is slow but rare. ``precise`` (exact clip
+    ranges are measured from the cut's start) always re-encodes: a copy starts
+    at the keyframe before ``start_seconds``.
 
     ``safety=True`` is the whole-video case (``SOURCE_CAP_MINUTES``): the
     reservation covered the duration the metering probe saw, rounded up, and
@@ -802,7 +804,7 @@ def cap_source_duration(input_video, max_minutes, safety=False, start_seconds=0.
         ["-c", "copy"],
         ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "160k"],
     ]
-    for codec_args in attempts:
+    for codec_args in attempts[1:] if precise else attempts:
         seek = ["-ss", f"{start:.3f}"] if start else []
         cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *seek, "-i", input_video,
                "-t", f"{secs:.3f}", *codec_args, "-movflags", "+faststart", tmp]
@@ -863,6 +865,7 @@ def use_range_download(args, env, billing):
     return bool(url and is_youtube_url(url) and not billing
                 and env.get("RANGE_DOWNLOAD", "1").strip() != "0"
                 and not args.skip_analysis and not args.transcript
+                and not getattr(args, "clip_ranges", None)
                 and not env.get("MAX_SOURCE_MINUTES", "").strip()
                 and not env.get("SOURCE_CAP_MINUTES", "").strip())
 
@@ -2651,6 +2654,39 @@ def _pin_game(clips):
     return features.run("game_pin", _fix, default=clips)
 
 
+def exact_clips(transcript, duration, ranges, offset=0.0, video_title="", chapters=None):
+    """The ``{"shorts"}`` of ``--clip-ranges``: one clip per ``[start, end]``
+    (source seconds; ``offset`` is where a cut source starts), no moment
+    selection. The copy (hook, title, descriptions) comes from the same text
+    stage that writes it for clips cut in code."""
+    shorts = []
+    for a, b in ranges:
+        start, end = float(a) - offset, float(b) - offset
+        if start < 0 or end > duration + 0.5:
+            raise RuntimeError(
+                f"Clip range {float(a):g}-{float(b):g} s is outside the video "
+                f"({duration + offset:.0f} s long).")
+        shorts.append({"start": round(start, 3), "end": round(min(end, duration), 3)})
+    language = str((transcript or {}).get("language") or "unknown")
+    script = os.environ.get("HINDI_SCRIPT", hinglish.HINGLISH)
+    if llm_backend.active():
+        client, model_name = None, llm_backend.model_name(language)
+    else:
+        key = os.getenv("GEMINI_API_KEY")
+        client = genai.Client(api_key=key) if key else None
+        model_name = os.environ.get("GEMINI_MODEL") or 'gemini-3.1-flash-lite'
+    costs = silent_copy.fill_silent_copy(
+        shorts, lambda p, sch: _run_gemini_stage(
+            client, model_name, language_notes.add(p, language, script, copy=True), sch),
+        video_title, chapters, transcript,
+        language if language not in ("none", "unknown") else "the language of VIDEO_TITLE",
+        within=True)
+    language_notes.finalize_copy(shorts, language, script)
+    result = {"shorts": shorts}
+    cost = _sum_costs(costs, model_name)
+    if cost:
+        result["cost_analysis"] = cost
+    return result
 def select_clips(transcript, duration, video, viewer_clips=None, replay_heat=None,
                  silent=None, fetch_full=None, moments=None):
     """Pick the clips of one job. Returns ``(clips_data, video, title, vision)``;
@@ -2909,6 +2945,8 @@ if __name__ == '__main__':
     parser.add_argument('--skip-analysis', action='store_true', help="Skip AI analysis and convert the whole video.")
     parser.add_argument('--format', type=str, default="auto", choices=["auto", "vertical", "horizontal", "square"],
                         help="Output aspect: vertical/auto (9:16), horizontal (keep 16:9), square (1:1).")
+    parser.add_argument('--clip-ranges', type=str, default=None,
+                        help="JSON list of [start, end] source seconds: cut exactly these clips, no AI moment selection.")
     parser.add_argument('--transcript', type=str,
                         help="Path to a precomputed transcript JSON (transcribe_media shape); skips transcription.")
 
@@ -3012,7 +3050,7 @@ if __name__ == '__main__':
             threading.Thread(target=_early_work, args=(audio_path, audio_duration, meta),
                              daemon=True).start()
 
-        use_early = (not args.skip_analysis and not args.transcript
+        use_early = (not args.skip_analysis and not args.transcript and not args.clip_ranges
                      and os.environ.get("EARLY_AUDIO", "1").strip() != "0"
                      and not os.environ.get("MAX_SOURCE_MINUTES", "").strip()
                      and not os.path.exists(os.path.join(output_dir, TRANSCRIPT_CHECKPOINT)))
@@ -3057,7 +3095,8 @@ if __name__ == '__main__':
     # cap_source_duration). Must run before anything reads the file.
     if os.environ.get("MAX_SOURCE_MINUTES", "").strip():
         input_video = cap_source_duration(input_video, os.environ["MAX_SOURCE_MINUTES"],
-                                          start_seconds=os.environ.get("SOURCE_START_SECONDS", 0))
+                                          start_seconds=os.environ.get("SOURCE_START_SECONDS", 0),
+                                          precise=bool(args.clip_ranges))
     elif os.environ.get("SOURCE_CAP_MINUTES", "").strip():
         # Whole-video metered job: never process more than was reserved.
         def _stamp(path):
@@ -3206,7 +3245,13 @@ if __name__ == '__main__':
         yt = replay_ok and str(source_meta.get('extractor') or '').lower().startswith('youtube')
         replay_heat = source_meta.get('heatmap') if yt and features.enabled("heatmap_signal") else None
         vision = False
-        if (transcript is not None and early_clips
+        if args.clip_ranges:
+            with timing.step("exact_clips"):
+                clips_data = exact_clips(
+                    transcript, duration, json.loads(args.clip_ranges),
+                    float(os.environ.get("SOURCE_START_SECONDS", "0") or 0),
+                    source_meta.get('title') or video_title, source_meta.get('chapters'))
+        elif (transcript is not None and early_clips
                 and transcript is early_state["transcript"]):
             print("♻️ Using the clips Gemini picked while the video downloaded.")
             clips_data = early_clips
