@@ -143,6 +143,20 @@ def test_start_sends_exactly_the_chosen_fields(rig):
     assert rig.bot.data["job_settings"]["j1"]["priv"] == "public"
 
 
+def test_tweet_card_layout_is_offered_and_forces_vertical(rig):
+    rig.routes["POST /api/process"] = httpx.Response(200, json={"job_id": "j2"})
+    run(rig.bot.handle_update(msg("https://example.com/clip.mp4")))
+    press(rig, "s:fmt:square", "s:lay:tweet_card")
+    panel = last_json(rig, "editMessageText")
+    assert "Layout: tweet card" in panel["text"] and "Tweet Card needs it" in panel["text"]
+    press(rig, "s:fmt:horizontal")
+    assert "Tweet Card needs vertical" in last_json(rig, "answerCallbackQuery")["text"]
+    press(rig, "go")
+    body = form(rig.named("POST /api/process")[0])
+    assert body["layouts"] == "tweet_card" and body["output_format"] == "vertical"
+def test_old_preset_with_tweet_card_and_square_is_cleaned(rig):
+    s = tb.clean_settings({**tb.DEFAULTS, "lay": "tweet_card", "fmt": "square"})
+    assert s["lay"] == "tweet_card" and s["fmt"] == "vertical"
 def test_language_buttons_and_old_presets(rig):
     run(rig.bot.handle_update(msg("https://youtu.be/abc")))
     panel = last_json(rig, "sendMessage")
@@ -1741,3 +1755,444 @@ def test_uploaded_clip_text_omits_drive_when_receiver_has_none(tmp_path):
     rec = {"i": 0, "title": "T", "state": "uploaded", "youtube_url": "https://youtu.be/X", "drive_link": None}
     text = r.bot.clip_text(rec)
     assert "✅ On YouTube: https://youtu.be/X" in text and "Drive" not in text
+AVATAR_ID = "a" * 32
+def card_panel(rig):
+    rig.routes["POST /api/process"] = httpx.Response(200, json={"job_id": "j1"})
+    run(rig.bot.handle_update(msg("https://example.com/clip.mp4")))
+    press(rig, "s:lay:tweet_card")
+def say(rig, text):
+    run(rig.bot.handle_update(msg(text)))
+def card_sent(rig):
+    body = form(rig.named("POST /api/process")[0])
+    return json.loads(body["tweet_card"]) if "tweet_card" in body else None
+def keyboard_labels(rig):
+    kb = last_json(rig, "editMessageReplyMarkup")["reply_markup"]["inline_keyboard"]
+    return [b["text"] for row in kb for b in row]
+def test_panel_offers_card_details_only_for_tweet_card(rig):
+    run(rig.bot.handle_update(msg("https://example.com/clip.mp4")))
+    first = last_json(rig, "sendMessage")
+    assert "Tweet card" not in first["text"] and "m:tc" not in json.dumps(first["reply_markup"])
+    press(rig, "s:lay:tweet_card")
+    edited = last_json(rig, "editMessageText")
+    assert "Tweet card: defaults" in edited["text"]
+    assert "Tweet card details" in json.dumps(edited["reply_markup"], ensure_ascii=False)
+    press(rig, "s:lay:split")
+    assert "Tweet card" not in last_json(rig, "editMessageText")["text"]
+def test_details_menu_offers_every_field_and_skip(rig):
+    card_panel(rig)
+    press(rig, "m:tc")
+    labels = " | ".join(keyboard_labels(rig))
+    for word in ("Headline", "Footer", "Date", "Stats", "Name", "Handle", "Verified badge", "Avatar",
+                 "Skip, use defaults", "Start"):
+        assert word in labels
+    assert "Reset to defaults" not in labels and "Save as my default" not in labels
+def test_start_without_changes_sends_no_tweet_card(rig):
+    card_panel(rig)
+    press(rig, "go")
+    assert card_sent(rig) is None
+    assert form(rig.named("POST /api/process")[0])["layouts"] == "tweet_card"
+def test_changed_fields_are_sent_as_a_partial_config(rig):
+    card_panel(rig)
+    press(rig, "m:tc", "tw:hl")
+    assert "double stars" in rig.texts()[-1]
+    say(rig, "**Wow** that was close")
+    assert "Tweet card: headline changed" in last_json(rig, "editMessageText")["text"]
+    press(rig, "tw:st")
+    say(rig, "2.5m 54.5k 792")
+    press(rig, "tw:ft")
+    say(rig, "off")
+    press(rig, "tw:dt")
+    say(rig, "auto")
+    press(rig, "tw:nm")
+    say(rig, "My Show")
+    press(rig, "tw:hd")
+    say(rig, "myshow")
+    press(rig, "tc:vb", "go")
+    assert card_sent(rig) == {
+        "headline": {"text": "**Wow** that was close"},
+        "stats": {"retweets": "2.5M", "quote_tweets": "54.5K", "likes": "792"},
+        "footer": {"enabled": False}, "date": {"enabled": True, "text": "auto"},
+        "profile": {"name": "My Show", "handle": "@myshow", "show_badge": True}}
+def test_skip_drops_every_change(rig):
+    card_panel(rig)
+    press(rig, "tw:hl")
+    say(rig, "Changed my mind")
+    press(rig, "tk")
+    assert card_sent(rig) is None
+    assert "j1" in rig.bot.data["job_settings"] and rig.bot.data["job_settings"]["j1"]["tc"] == {}
+def test_reset_and_auto_words_clear_overrides(rig):
+    card_panel(rig)
+    press(rig, "tw:hl")
+    say(rig, "Something")
+    press(rig, "tw:hl")
+    say(rig, "auto")
+    assert rig.bot.data["panels"][str(CHAT)]["7"]["s"]["tc"] == {}
+    press(rig, "tw:nm")
+    say(rig, "Someone")
+    press(rig, "tc:reset")
+    assert rig.bot.data["panels"][str(CHAT)]["7"]["s"]["tc"] == {}
+@pytest.mark.parametrize("field,bad,hint", [
+    ("st", "lots of likes", "three counts"), ("st", "1M 2M", "three counts"),
+    ("st", "1X 2 3", "three counts"), ("hd", "bad handle!", "handle is letters"),
+    ("hd", "@" + "x" * 41, "handle is letters"), ("nm", "n" * 61, "over 60"),
+    ("hl", "h" * 201, "over 200"), ("ft", "f" * 81, "over 80"), ("dt", "d" * 81, "over 80")])
+def test_bad_input_is_rejected_with_a_message_and_never_blocks(rig, field, bad, hint):
+    card_panel(rig)
+    press(rig, f"tw:{field}")
+    say(rig, bad)
+    assert hint in rig.texts()[-1] and "Nothing changed" in rig.texts()[-1]
+    assert rig.bot.data["panels"][str(CHAT)]["7"]["s"]["tc"] == {}
+    press(rig, "go")
+    assert card_sent(rig) is None and "Queued job j1" in rig.texts()[-1]
+def test_handle_gets_its_at_sign(rig):
+    card_panel(rig)
+    press(rig, "tw:hd")
+    say(rig, "@already")
+    press(rig, "tw:hd")
+    say(rig, "added")
+    assert rig.bot.data["panels"][str(CHAT)]["7"]["s"]["tc"] == {"profile": {"handle": "@added"}}
+def photo_rig(rig, status=200, body=None, file_size=100):
+    rig.routes["getFile"] = ok({"file_path": "photos/a.jpg"})
+    rig.routes["a.jpg"] = httpx.Response(200, content=b"\xff\xd8fakejpeg")
+    rig.routes["POST /api/tweet-card/avatar"] = httpx.Response(
+        status, json=body if body is not None else {"id": AVATAR_ID, "url": "/thumbnails/x.png"})
+    card_panel(rig)
+    press(rig, "tw:av")
+    return msg(None, photo=[{"file_id": "small", "file_size": 10},
+                            {"file_id": "big", "file_size": file_size}])
+def test_photo_avatar_is_uploaded_and_referenced_by_id(rig):
+    update = photo_rig(rig)
+    run(rig.bot.handle_update(update))
+    upload = rig.named("POST /api/tweet-card/avatar")[0]
+    assert b"fakejpeg" in upload.content
+    assert json.loads(rig.named("getFile")[0].content) == {"file_id": "big"}
+    assert rig.texts()[-1] == "Avatar set."
+    press(rig, "go")
+    assert card_sent(rig) == {"profile": {"avatar": AVATAR_ID}}
+def test_image_file_avatar_is_accepted(rig):
+    photo_rig(rig)
+    run(rig.bot.handle_update(msg(None, document={"file_id": "d1", "file_size": 50,
+                                                  "mime_type": "image/png", "file_name": "me.png"})))
+    assert b'filename="me.png"' in rig.named("POST /api/tweet-card/avatar")[0].content
+    assert rig.texts()[-1] == "Avatar set."
+def test_avatar_rejects_a_non_image(rig):
+    photo_rig(rig)
+    run(rig.bot.handle_update(msg(None, document={"file_id": "d1", "file_size": 50,
+                                                  "mime_type": "application/pdf"})))
+    assert "not an image" in rig.texts()[-1]
+    assert rig.named("POST /api/tweet-card/avatar") == []
+    press(rig, "go")
+    assert card_sent(rig) is None
+def test_avatar_rejects_text_and_too_large(rig):
+    photo_rig(rig)
+    say(rig, "here you go")
+    assert "not an image" in rig.texts()[-1]
+    press(rig, "tw:av")
+    run(rig.bot.handle_update(msg(None, document={"file_id": "d1", "file_size": 6_000_000,
+                                                  "mime_type": "image/png"})))
+    assert "over 5 MB" in rig.texts()[-1] and rig.named("POST /api/tweet-card/avatar") == []
+@pytest.mark.parametrize("status,body,shown", [
+    (415, {"detail": "That file is not a usable image."}, "not a usable image"),
+    (413, {"detail": "The image is larger than 5 MB."}, "larger than 5 MB"),
+    (0, None, "not reachable")])
+def test_avatar_api_errors_are_shown_and_leave_the_card_alone(rig, status, body, shown):
+    update = photo_rig(rig, status=status or 200, body=body or {})
+    if status == 0:
+        def boom(req):
+            raise httpx.ConnectError("down")
+        rig.routes["POST /api/tweet-card/avatar"] = boom
+    run(rig.bot.handle_update(update))
+    assert shown in rig.texts()[-1] and "Could not use that image" in rig.texts()[-1]
+    assert rig.bot.data["panels"][str(CHAT)]["7"]["s"]["tc"] == {}
+def test_avatar_default_word_clears_it(rig):
+    run(rig.bot.handle_update(photo_rig(rig)))
+    press(rig, "tw:av")
+    say(rig, "default")
+    assert rig.bot.data["panels"][str(CHAT)]["7"]["s"]["tc"] == {}
+def test_server_400_keeps_the_panel_open(rig):
+    card_panel(rig)
+    rig.routes["POST /api/process"] = httpx.Response(
+        400, json={"detail": "Invalid tweet_card config: profile.avatar: unknown avatar id"})
+    press(rig, "tw:hl")
+    say(rig, "Keep me")
+    press(rig, "go")
+    assert "unknown avatar id" in rig.texts()[-1]
+    panel = rig.bot.data["panels"][str(CHAT)]["7"]
+    assert panel["s"]["tc"] == {"headline": {"text": "Keep me"}}
+    shown = last_json(rig, "editMessageText")
+    assert "Skip, use defaults" in json.dumps(shown["reply_markup"], ensure_ascii=False)
+    assert "refused the card details" in shown["text"]
+    rig.routes["POST /api/process"] = httpx.Response(200, json={"job_id": "j9"})
+    press(rig, "tk")
+    assert "tweet_card" not in form(rig.named("POST /api/process")[-1])
+    assert "j9" in rig.bot.data["job_settings"]
+def test_save_as_my_default_merges_with_the_saved_profile(rig):
+    saved = {"profile": {"name": "Old Name", "handle": "@old"}, "footer": {"text": "kept"}}
+    rig.routes["GET /api/tweet-card/profile"] = httpx.Response(200, json={"config": saved, "effective": {}})
+    rig.routes["PUT /api/tweet-card/profile"] = httpx.Response(200, json={"config": {}})
+    card_panel(rig)
+    press(rig, "tc:save")
+    assert "Nothing changed" in last_json(rig, "answerCallbackQuery")["text"]
+    assert rig.named("PUT /api/tweet-card/profile") == []
+    press(rig, "tw:hd")
+    say(rig, "@fresh")
+    assert "Save as my default" in " ".join(keyboard_labels_after(rig))
+    press(rig, "tc:save")
+    put = json.loads(rig.named("PUT /api/tweet-card/profile")[0].content)
+    assert put == {"profile": {"name": "Old Name", "handle": "@fresh"}, "footer": {"text": "kept"}}
+    assert "Saved as your default" in last_json(rig, "answerCallbackQuery")["text"]
+def keyboard_labels_after(rig):
+    kb = last_json(rig, "editMessageText")["reply_markup"]["inline_keyboard"]
+    return [b["text"] for row in kb for b in row]
+def test_save_as_my_default_shows_the_api_message(rig):
+    rig.routes["GET /api/tweet-card/profile"] = httpx.Response(200, json={"config": {}})
+    rig.routes["PUT /api/tweet-card/profile"] = httpx.Response(400, json={"detail": "Invalid tweet_card config: x"})
+    card_panel(rig)
+    press(rig, "tw:nm")
+    say(rig, "Someone")
+    press(rig, "tc:save")
+    assert "Not saved: Invalid tweet_card config: x" in last_json(rig, "answerCallbackQuery")["text"]
+def test_old_presets_load_and_unknown_keys_are_dropped():
+    old = {k: v for k, v in tb.DEFAULTS.items() if k != "tc"}
+    assert tb.clean_settings(old)["tc"] == {}
+    messy = {**old, "lay": "tweet_card", "tc": {
+        "headline": {"text": "hi", "bogus": 1, "highlight": "none"}, "nope": {"a": 1},
+        "stats": {"likes": "lots", "retweets": "1K"}, "profile": {"avatar": "../etc", "name": "N"},
+        "footer": "not a dict"}}
+    assert tb.clean_settings(messy)["tc"] == {"headline": {"text": "hi"}, "stats": {"retweets": "1K"},
+                                              "profile": {"name": "N"}}
+    assert tb.clean_settings({**old, "tc": "junk"})["tc"] == {}
+def test_card_details_persist_in_presets_and_load_back(rig):
+    card_panel(rig)
+    press(rig, "tw:hl")
+    say(rig, "Saved headline")
+    press(rig, "sv")
+    say(rig, "cards")
+    press(rig, "tw:hl")
+    say(rig, "auto")
+    assert rig.bot.data["presets"][str(CHAT)]["cards"]["tc"] == {"headline": {"text": "Saved headline"}}
+    press(rig, "ld", "l:cards")
+    assert "Tweet card: headline changed" in last_json(rig, "editMessageText")["text"]
+    press(rig, "go")
+    assert card_sent(rig) == {"headline": {"text": "Saved headline"}}
+def test_card_details_are_ignored_for_other_layouts(rig):
+    card_panel(rig)
+    press(rig, "tw:hl")
+    say(rig, "Hidden")
+    press(rig, "s:lay:split", "go")
+    assert card_sent(rig) is None
+    press(rig, "tw:hl")
+    assert rig.bot.data["awaiting"] == {}
+def test_expired_panel_answers_politely(rig):
+    card_panel(rig)
+    press(rig, "tw:hl")
+    rig.bot.data["panels"][str(CHAT)].clear()
+    say(rig, "Late")
+    assert "panel is gone" in rig.texts()[-1]
+def test_help_mentions_tweet_card_details():
+    assert "Tweet card details" in tb.HELP
+@pytest.mark.parametrize("text,mode,want", [
+    ("1:05-1:40", "exact", {"mode": "exact", "ranges": [[65, 100]]}),
+    ("65-100", "exact", {"mode": "exact", "ranges": [[65, 100]]}),
+    ("1m5s-1m40s", "exact", {"mode": "exact", "ranges": [[65, 100]]}),
+    ("1:05 – 1:40", "exact", {"mode": "exact", "ranges": [[65, 100]]}),
+    ("1:05 to 1:40", "exact", {"mode": "exact", "ranges": [[65, 100]]}),
+    ("1:05—1:40", "exact", {"mode": "exact", "ranges": [[65, 100]]}),
+    ("3:12-3:50;1:05-1:40\n5:00-5:30,6:00-6:20", "exact",
+     {"mode": "exact", "ranges": [[65, 100], [192, 230], [300, 330], [360, 380]]}),
+    ("01:05:00 - 01:12:30", "part", {"mode": "part", "start": 3900, "end": 4350}),
+    ("2:10-7:40", "part", {"mode": "part", "start": 130, "end": 460}),
+    ("2m10s to 7m40s", "part", {"mode": "part", "start": 130, "end": 460}),
+    ("from 2:10", "part", {"mode": "part", "start": 130, "end": None}),
+    ("From 2:10 to 7:40", "part", {"mode": "part", "start": 130, "end": 460}),
+    ("to 7:40", "part", {"mode": "part", "start": None, "end": 460}),
+    ("2:10-", "part", {"mode": "part", "start": 130, "end": None}),
+    ("1:05-1:40, 1:40-2:10", "exact", {"mode": "exact", "ranges": [[65, 100], [100, 130]]}),
+])
+def test_parse_timestamps_formats(text, mode, want):
+    assert tb.parse_timestamps(text, mode) == want
+@pytest.mark.parametrize("text,mode,message", [
+    ("", "exact", "at least one range"),
+    (" , ;", "exact", "at least one range"),
+    ("hello", "exact", "not a range"),
+    ("1:05", "exact", "not a range"),
+    ("a-b", "exact", "could not read"),
+    ("1:65-2:00", "exact", "could not read"),
+    ("1:40-1:05", "exact", "end must come after"),
+    ("1:05-1:05", "exact", "end must come after"),
+    ("1:05-1:07", "exact", "must be 5 to 90 seconds"),
+    ("1:00-3:00", "exact", "must be 5 to 90 seconds"),
+    ("0:10-0:40, 0:30-1:00", "exact", "overlaps"),
+    ("1:00-2:00-3:00", "exact", "more than one start and end"),
+    ("from 2:10", "exact", "not a range"),
+    ("to 7:40", "exact", "needs both"),
+    ("; ".join(f"{i}:00-{i}:20" for i in range(11)), "exact", "At most 10"),
+    ("2:10-2:40", "part", "at least 60 seconds"),
+    ("7:40-2:10", "part", "end must come after"),
+    ("1:00-2:00, 3:00-4:00", "part", "one range"),
+    ("from", "part", "start, an end"),
+    ("-", "part", "start, an end"),
+    ("999999:00-999999:30", "exact", "could not read"),
+])
+def test_parse_timestamps_rejects_nonsense_with_a_message(text, mode, message):
+    with pytest.raises(ValueError, match=message):
+        tb.parse_timestamps(text, mode)
+def test_parse_time_units():
+    assert tb.parse_time("1h2m3s") == 3723 and tb.parse_time("90") == 90
+    assert tb.parse_time("1:02:03.5") == 3723.5 and tb.parse_time("1m") == 60
+    assert tb.parse_time("1m5") == 65 and tb.parse_time("") is None
+    assert tb.parse_time("1.2.3") is None and tb.parse_time("m") is None
+def ts_panel(rig, text="https://example.com/clip.mp4"):
+    rig.routes["POST /api/process"] = httpx.Response(200, json={"job_id": "j1"})
+    run(rig.bot.handle_update(msg(text)))
+def ts_of(rig):
+    return rig.bot.data["panels"][str(CHAT)]["7"]["s"]["ts"]
+def sent_form(rig):
+    return form(rig.named("POST /api/process")[0])
+def test_timestamps_button_opens_a_small_submenu(rig):
+    ts_panel(rig)
+    assert "Timestamps: off" in last_json(rig, "sendMessage")["text"]
+    assert "m:ts" in json.dumps(last_json(rig, "sendMessage")["reply_markup"])
+    press(rig, "m:ts")
+    assert keyboard_labels(rig) == ["Part of video", "Exact clips", "Clear", "« Back"]
+    press(rig, "sw:p")
+    assert "start-end" in rig.texts()[-1] and "2:10-7:40" in rig.texts()[-1]
+    press(rig, "sw:x")
+    assert "1:05-1:40, 3:12-3:50" in rig.texts()[-1] and "no AI" in rig.texts()[-1]
+def test_part_of_video_is_sent_as_source_start_and_end(rig):
+    ts_panel(rig)
+    press(rig, "m:ts", "sw:p")
+    say(rig, "2:10-7:40")
+    assert ts_of(rig) == {"mode": "part", "start": 130, "end": 460}
+    assert "Part: 2:10 to 7:40" in last_json(rig, "editMessageText")["text"]
+    assert "✓ Part of video" in json.dumps(last_json(rig, "editMessageText")["reply_markup"], ensure_ascii=False)
+    press(rig, "go")
+    body = sent_form(rig)
+    assert body["source_start"] == "130" and body["source_end"] == "460"
+    assert body["clip_min_seconds"] == "30" and "clip_ranges" not in body
+@pytest.mark.parametrize("text,sent", [("from 2:10", {"source_start": "130"}), ("to 7:40", {"source_end": "460"})])
+def test_open_ended_part_sends_only_the_side_that_was_given(rig, text, sent):
+    ts_panel(rig)
+    press(rig, "sw:p")
+    say(rig, text)
+    press(rig, "go")
+    body = sent_form(rig)
+    assert {k: v for k, v in body.items() if k.startswith("source_")} == sent
+def test_exact_clips_are_sent_as_clip_ranges_and_override_count_and_length(rig):
+    ts_panel(rig)
+    press(rig, "s:n:5", "sw:x")
+    say(rig, "3:12-3:50, 1:05-1:40")
+    assert ts_of(rig) == {"mode": "exact", "ranges": [[65, 100], [192, 230]]}
+    text = last_json(rig, "editMessageText")["text"]
+    assert "Exact clips: 2, first 1:05 to 1:40" in text
+    assert "Clips: 5 (exact clips)" in text and "Length: 30-60 (exact clips)" in text
+    assert "Clips and Length are ignored" in rig.texts()[-1]
+    press(rig, "go")
+    body = sent_form(rig)
+    assert json.loads(body["clip_ranges"]) == [[65, 100], [192, 230]]
+    assert not {"target_clips", "clip_min_seconds", "clip_max_seconds", "source_start", "source_end"} & set(body)
+def test_nothing_set_sends_no_timestamp_fields(rig):
+    ts_panel(rig)
+    press(rig, "go")
+    body = sent_form(rig)
+    assert not {"clip_ranges", "source_start", "source_end"} & set(body)
+    assert "clip_min_seconds" in body
+def test_part_and_exact_exclude_each_other_and_the_bot_says_so(rig):
+    ts_panel(rig)
+    press(rig, "sw:x")
+    say(rig, "1:05-1:40")
+    press(rig, "sw:p")
+    say(rig, "from 2:10")
+    assert ts_of(rig) == {"mode": "part", "start": 130, "end": None}
+    assert "exclude each other" in rig.texts()[-1]
+    press(rig, "sw:x")
+    say(rig, "1:05-1:40")
+    assert ts_of(rig)["mode"] == "exact" and "exclude each other" in rig.texts()[-1]
+    press(rig, "go")
+    assert "source_start" not in sent_form(rig) and "clip_ranges" in sent_form(rig)
+def test_clear_removes_the_timestamps(rig):
+    ts_panel(rig)
+    press(rig, "sw:x")
+    say(rig, "1:05-1:40")
+    press(rig, "ts:c")
+    assert ts_of(rig) is None
+    assert "Timestamps: off" in last_json(rig, "editMessageText")["text"]
+    press(rig, "go")
+    assert "clip_ranges" not in sent_form(rig)
+def test_bad_timestamps_change_nothing_and_say_why(rig):
+    ts_panel(rig)
+    press(rig, "sw:x")
+    say(rig, "1:05-1:40")
+    press(rig, "sw:x")
+    say(rig, "1:40-1:05")
+    assert "end must come after" in rig.texts()[-1] and "Nothing changed" in rig.texts()[-1]
+    assert ts_of(rig) == {"mode": "exact", "ranges": [[65, 100]]}
+    press(rig, "sw:p")
+    say(rig, "2:10-2:20")
+    assert "at least 60 seconds" in rig.texts()[-1]
+def test_server_400_on_timestamps_shows_its_message_and_keeps_the_panel(rig):
+    ts_panel(rig)
+    rig.routes["POST /api/process"] = httpx.Response(400, json={"detail": "Pick at least 60 seconds of the video to clip."})
+    press(rig, "sw:p")
+    say(rig, "from 2:10")
+    press(rig, "go")
+    assert "Pick at least 60 seconds" in rig.texts()[-1]
+    assert ts_of(rig) == {"mode": "part", "start": 130, "end": None}
+    shown = last_json(rig, "editMessageText")
+    assert "refused it" in shown["text"] and "Start" in json.dumps(shown["reply_markup"], ensure_ascii=False)
+    rig.routes["POST /api/process"] = httpx.Response(200, json={"job_id": "j9"})
+    press(rig, "ts:c", "go")
+    assert "j9" in rig.bot.data["job_settings"]
+def test_timestamps_are_never_stored_in_presets(rig):
+    ts_panel(rig)
+    press(rig, "sw:x")
+    say(rig, "1:05-1:40")
+    press(rig, "sv")
+    say(rig, "mine")
+    saved = rig.bot.data["presets"][str(CHAT)]["mine"]
+    assert saved["ts"] is None and set(saved) == set(tb.DEFAULTS)
+    press(rig, "sv")
+    say(rig, "mine")
+    press(rig, "ow:y")
+    assert rig.bot.data["presets"][str(CHAT)]["mine"]["ts"] is None
+    assert tb.clean_settings({**tb.DEFAULTS, "ts": {"mode": "exact", "ranges": [[1, 9]]}})["ts"] is None
+def test_loading_a_preset_keeps_the_timestamps_of_the_job(rig):
+    ts_panel(rig)
+    rig.bot.data["presets"][str(CHAT)] = {"p": {**tb.DEFAULTS, "n": "8"}}
+    press(rig, "sw:x")
+    say(rig, "1:05-1:40")
+    press(rig, "ld", "l:p")
+    assert ts_of(rig) == {"mode": "exact", "ranges": [[65, 100]]}
+    assert rig.bot.data["panels"][str(CHAT)]["7"]["s"]["n"] == "8"
+def panel_of(rig):
+    return rig.bot.data["panels"][str(CHAT)]["7"]
+@pytest.mark.parametrize("text,want", [
+    ("https://youtu.be/xyz 1:05-1:40, 3:12-3:50", {"mode": "exact", "ranges": [[65, 100], [192, 230]]}),
+    ("1:05-1:40 https://youtu.be/xyz", {"mode": "exact", "ranges": [[65, 100]]}),
+    ("https://youtu.be/xyz\n1:05-1:40\n3:12-3:50", {"mode": "exact", "ranges": [[65, 100], [192, 230]]}),
+    ("https://youtu.be/xyz from 2:10 to 7:40", {"mode": "part", "start": 130, "end": 460}),
+    ("https://youtu.be/xyz from 2:10", {"mode": "part", "start": 130, "end": None}),
+    ("https://youtu.be/xyz to 7:40", {"mode": "part", "start": None, "end": 460}),
+    ("https://youtu.be/xyz?t=90 1:05-1:40", {"mode": "exact", "ranges": [[65, 100]]}),
+])
+def test_link_message_with_timestamps_fills_the_panel(rig, text, want):
+    ts_panel(rig, text)
+    assert panel_of(rig)["s"]["ts"] == want
+    assert "Timestamps: off" not in last_json(rig, "sendMessage")["text"]
+@pytest.mark.parametrize("text", [
+    "https://youtu.be/xyz", "https://youtu.be/xyz?t=90", "https://www.youtube.com/watch?v=xyz&t=1m5s",
+    "https://youtu.be/xyz?t=90 watch this", "https://youtu.be/xyz 90", "https://youtu.be/xyz, please",
+    "https://youtu.be/xyz tomorrow 10-11"])
+def test_link_without_clear_timestamps_leaves_the_panel_at_defaults(rig, text):
+    ts_panel(rig, text)
+    assert panel_of(rig)["s"]["ts"] is None and "note" not in panel_of(rig)
+    assert "Timestamps: off" in last_json(rig, "sendMessage")["text"]
+@pytest.mark.parametrize("text", ["https://youtu.be/xyz 1:05-1:07", "https://youtu.be/xyz 2:10-7:40",
+                                  "https://youtu.be/xyz 1:05"])
+def test_ambiguous_timestamps_in_a_link_message_are_ignored_with_a_note(rig, text):
+    ts_panel(rig, text)
+    assert panel_of(rig)["s"]["ts"] is None
+    assert "were ignored" in panel_of(rig)["note"] and "were ignored" in last_json(rig, "sendMessage")["text"]
+def test_help_mentions_timestamps(rig):
+    run(rig.bot.handle_update(msg("/help")))
+    assert "Timestamps" in rig.texts()[-1] and "Exact clips" in rig.texts()[-1]

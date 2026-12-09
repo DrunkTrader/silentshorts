@@ -1,8 +1,10 @@
 import React from "react";
 import { Composition } from "remotion";
 import { ShortVideo } from "./compositions/ShortVideo";
+import { TweetCard } from "./compositions/TweetCard";
 import type { ShortVideoProps } from "./lib/types";
-import { shortVideoPropsSchema } from "./lib/types";
+import { shortVideoPropsSchema, tweetCardPropsSchema } from "./lib/types";
+import { TWEET_CARD_DEFAULTS } from "./lib/tweetCardDefaults";
 
 const DEFAULT_PROPS: ShortVideoProps = {
   videoUrl: "",
@@ -90,6 +92,16 @@ export const RemotionRoot: React.FC = () => {
           width: props.width,
           height: props.height,
         })}
+      />
+      <Composition
+        id="TweetCard"
+        schema={tweetCardPropsSchema}
+        component={TweetCard}
+        durationInFrames={1}
+        fps={30}
+        width={1080}
+        height={1920}
+        defaultProps={TWEET_CARD_DEFAULTS}
       />
     </>
   );

@@ -13,6 +13,7 @@ from scenedetect import open_video, SceneManager
 from scenedetect.detectors import ContentDetector
 from ultralytics import YOLO
 import torch
+import contextlib
 import os
 import tempfile
 import math
@@ -738,7 +739,7 @@ def probe_media_duration(path):
         return 0.0
 
 
-def cap_source_duration(input_video, max_minutes, safety=False, start_seconds=0.0):
+def cap_source_duration(input_video, max_minutes, safety=False, start_seconds=0.0, precise=False):
     """Cut ``input_video`` down to its first ``max_minutes`` minutes, in place.
 
     With ``start_seconds`` (``SOURCE_START_SECONDS``: a stretch the user picked
@@ -756,7 +757,9 @@ def cap_source_duration(input_video, max_minutes, safety=False, start_seconds=0.
 
     Stream copy first (seconds, no quality loss; the cut lands on a packet
     boundary a fraction of a second past N). If the container refuses a copy
-    the fallback re-encodes, which is slow but rare.
+    the fallback re-encodes, which is slow but rare. ``precise`` (exact clip
+    ranges are measured from the cut's start) always re-encodes: a copy starts
+    at the keyframe before ``start_seconds``.
 
     ``safety=True`` is the whole-video case (``SOURCE_CAP_MINUTES``): the
     reservation covered the duration the metering probe saw, rounded up, and
@@ -801,7 +804,7 @@ def cap_source_duration(input_video, max_minutes, safety=False, start_seconds=0.
         ["-c", "copy"],
         ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "160k"],
     ]
-    for codec_args in attempts:
+    for codec_args in attempts[1:] if precise else attempts:
         seek = ["-ss", f"{start:.3f}"] if start else []
         cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *seek, "-i", input_video,
                "-t", f"{secs:.3f}", *codec_args, "-movflags", "+faststart", tmp]
@@ -862,6 +865,7 @@ def use_range_download(args, env, billing):
     return bool(url and is_youtube_url(url) and not billing
                 and env.get("RANGE_DOWNLOAD", "1").strip() != "0"
                 and not args.skip_analysis and not args.transcript
+                and not getattr(args, "clip_ranges", None)
                 and not env.get("MAX_SOURCE_MINUTES", "").strip()
                 and not env.get("SOURCE_CAP_MINUTES", "").strip())
 
@@ -1413,6 +1417,7 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
         return None
     if not transcript or not transcript.get('segments'):
         return None  # silent video: nothing to caption
+    fonts_stack = contextlib.ExitStack()
     try:
         from silentshorts.render import subtitles as _subs
         style = _subs.auto_caption_style(os.environ.get("AUTO_CAPTION_PRESET"))
@@ -1449,12 +1454,23 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
             output_dir, f"autosubs_{generation_id}_{uuid.uuid4().hex[:8]}.ass")
         out_path = os.path.join(output_dir, f"subtitled_{generation_id}_{stem}")
 
+        from silentshorts.layouts import layout_ranges as _layouts
+        from silentshorts.layouts import tweet_card
+        sidecar = _layouts.read(clip_path)
         if split_ranges is None:
-            from silentshorts.layouts import layout_ranges as _layouts
-            split_ranges = _layouts.split_ranges(_layouts.read(clip_path))
+            split_ranges = _layouts.split_ranges(sidecar)
+        card_cfg = tweet_card.config_for(sidecar)
+        card_args, fonts_dir = {}, None
+        if card_cfg is not None:
+            font_name, fonts_dir = fonts_stack.enter_context(tweet_card.caption_fonts(card_cfg))
+            card_args = {**tweet_card.caption_kwargs(card_cfg), "font_name": font_name}
+            style = {**style, **{k: card_args.pop(k) for k in (
+                "font_name", "max_chars", "font_color", "highlight_color", "border_color",
+                "border_width", "effect", "uppercase")}, "font_size": card_args.pop("fontsize"),
+                     "reveal": False, "shadow": 0, "base_opacity": 1.0}
         if not _subs.generate_ass(
                 transcript, clip_start, clip_end, ass_path,
-                split_ranges=split_ranges,
+                split_ranges=split_ranges, **card_args,
                 max_chars=style["max_chars"], max_duration=style["max_duration"],
                 alignment=style["alignment"], fontsize=style["font_size"],
                 font_name=style["font_name"], font_color=style["font_color"],
@@ -1482,7 +1498,7 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
                 alignment=style["alignment"], fontsize=style["font_size"],
                 font_name=style["font_name"], font_color=style["font_color"],
                 border_color=style["border_color"], border_width=style["border_width"],
-                mark=marked)
+                mark=marked, fonts_dir=fonts_dir)
         except Exception:
             if marked and os.path.exists(marked[2]):
                 os.remove(marked[2])  # never serve a half-written wm_ copy
@@ -1493,6 +1509,8 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
         print(f"   ⚠️ Auto-captions failed ({type(e).__name__}: {e}) — "
               f"delivering the clip without them.")
         return None
+    finally:
+        fonts_stack.close()
 
 
 def auto_hook_clip(clip_path, clip, captions=None, mark=False):
@@ -1582,6 +1600,33 @@ def auto_hook_clip(clip_path, clip, captions=None, mark=False):
         return None
 
 
+def card_headline(clip, transcript, start, end, emoji="\U0001F480"):
+    """The Tweet Card headline for one clip, written the way the hook is: one
+    call through the configured LLM backend (_run_gemini_stage). Any failure
+    keeps the clip's own hook text, clamped, so the card never blocks a clip."""
+    from silentshorts.layouts import tweet_card
+    from silentshorts.selection.hook_grounding import clip_words
+    summary = clip.get('viral_hook_text') or clip.get('video_title_for_youtube_short') or ''
+    fallback = tweet_card.clamp_headline(summary, emoji)
+    try:
+        language = str((transcript or {}).get('language') or 'unknown')
+        if llm_backend.active():
+            client, model_name = None, llm_backend.model_name(language)
+        else:
+            api_key = os.getenv("GEMINI_API_KEY")
+            if not api_key:
+                return fallback
+            client = genai.Client(api_key=api_key)
+            model_name = os.environ.get("GEMINI_MODEL") or 'gemini-3.1-flash-lite'
+        prompt = tweet_card.headline_prompt(
+            clip_words(transcript, start, end), summary, language)
+        parsed, _ = _run_gemini_stage(client, model_name, prompt, tweet_card.headline_schema())
+        return tweet_card.clamp_headline(parsed.get('headline'), emoji) or fallback
+    except Exception as e:
+        print(f"   ⚠️ Tweet Card headline failed ({type(e).__name__}: {e}) — using the hook text.")
+        return fallback
+
+
 def trim_subtitle_band(input_video, band):
     """Copy of a cut clip without the source's burned-in subtitle band.
 
@@ -1610,7 +1655,7 @@ def trim_subtitle_band(input_video, band):
 
 def render_clip(input_video, final_output_video, output_format="auto",
                 force_strategy=None, crop_overrides=None, watermark=False,
-                subtitle_band=None):
+                subtitle_band=None, card=None):
     """Route a cut clip through the right renderer for the chosen output format.
     vertical/auto -> 9:16 reframe, square -> 1:1 reframe, horizontal -> keep.
     ``force_strategy`` (e.g. 'WIDE'/'TRACK') pins every scene's layout — the
@@ -1622,14 +1667,37 @@ def render_clip(input_video, final_output_video, output_format="auto",
     ``subtitle_band`` (the job metadata's ``source_subtitle_band``) trims the
     source's own burned-in subtitles off the bottom first, so our captions are
     the only text layer. Every render from the source passes it: the job, the
-    recut and the editor's re-render."""
+    recut and the editor's re-render.
+    ``card`` (a tweet_card.TweetCardConfig) renders the Tweet Card template
+    instead of the reframe; a failure of it falls back to the reframe."""
     trimmed = trim_subtitle_band(input_video, subtitle_band)
     try:
+        if card is not None and output_format in ("auto", "vertical"):
+            if _render_tweet_card(trimmed, final_output_video, card, watermark):
+                return True
         return _render_clip(trimmed, final_output_video, output_format,
                             force_strategy, crop_overrides, watermark)
     finally:
         if trimmed != input_video and os.path.exists(trimmed):
             os.remove(trimmed)
+
+
+def _render_tweet_card(input_video, final_output_video, card, watermark):
+    from silentshorts.layouts import tweet_card
+    try:
+        with timing.step("tweet_card"), timing.encode():
+            tweet_card.render(input_video, final_output_video, card)
+    except Exception as e:
+        detail = f"{type(e).__name__}: {e}"
+        if isinstance(e, subprocess.CalledProcessError):
+            tail = (e.stderr or b"").decode(errors="replace").strip().splitlines()[-3:]
+            detail = f"exit {e.returncode}: {' | '.join(tail)[-300:]}"
+        print(f"   ⚠️ Tweet Card failed ({detail}) — rendering the plain vertical layout.")
+        return False
+    print(f"   🐦 Tweet Card rendered: {final_output_video}")
+    if watermark:
+        apply_watermark(final_output_video)
+    return True
 
 
 def _render_clip(input_video, final_output_video, output_format,
@@ -2586,6 +2654,39 @@ def _pin_game(clips):
     return features.run("game_pin", _fix, default=clips)
 
 
+def exact_clips(transcript, duration, ranges, offset=0.0, video_title="", chapters=None):
+    """The ``{"shorts"}`` of ``--clip-ranges``: one clip per ``[start, end]``
+    (source seconds; ``offset`` is where a cut source starts), no moment
+    selection. The copy (hook, title, descriptions) comes from the same text
+    stage that writes it for clips cut in code."""
+    shorts = []
+    for a, b in ranges:
+        start, end = float(a) - offset, float(b) - offset
+        if start < 0 or end > duration + 0.5:
+            raise RuntimeError(
+                f"Clip range {float(a):g}-{float(b):g} s is outside the video "
+                f"({duration + offset:.0f} s long).")
+        shorts.append({"start": round(start, 3), "end": round(min(end, duration), 3)})
+    language = str((transcript or {}).get("language") or "unknown")
+    script = os.environ.get("HINDI_SCRIPT", hinglish.HINGLISH)
+    if llm_backend.active():
+        client, model_name = None, llm_backend.model_name(language)
+    else:
+        key = os.getenv("GEMINI_API_KEY")
+        client = genai.Client(api_key=key) if key else None
+        model_name = os.environ.get("GEMINI_MODEL") or 'gemini-3.1-flash-lite'
+    costs = silent_copy.fill_silent_copy(
+        shorts, lambda p, sch: _run_gemini_stage(
+            client, model_name, language_notes.add(p, language, script, copy=True), sch),
+        video_title, chapters, transcript,
+        language if language not in ("none", "unknown") else "the language of VIDEO_TITLE",
+        within=True)
+    language_notes.finalize_copy(shorts, language, script)
+    result = {"shorts": shorts}
+    cost = _sum_costs(costs, model_name)
+    if cost:
+        result["cost_analysis"] = cost
+    return result
 def select_clips(transcript, duration, video, viewer_clips=None, replay_heat=None,
                  silent=None, fetch_full=None, moments=None):
     """Pick the clips of one job. Returns ``(clips_data, video, title, vision)``;
@@ -2844,6 +2945,8 @@ if __name__ == '__main__':
     parser.add_argument('--skip-analysis', action='store_true', help="Skip AI analysis and convert the whole video.")
     parser.add_argument('--format', type=str, default="auto", choices=["auto", "vertical", "horizontal", "square"],
                         help="Output aspect: vertical/auto (9:16), horizontal (keep 16:9), square (1:1).")
+    parser.add_argument('--clip-ranges', type=str, default=None,
+                        help="JSON list of [start, end] source seconds: cut exactly these clips, no AI moment selection.")
     parser.add_argument('--transcript', type=str,
                         help="Path to a precomputed transcript JSON (transcribe_media shape); skips transcription.")
 
@@ -2947,7 +3050,7 @@ if __name__ == '__main__':
             threading.Thread(target=_early_work, args=(audio_path, audio_duration, meta),
                              daemon=True).start()
 
-        use_early = (not args.skip_analysis and not args.transcript
+        use_early = (not args.skip_analysis and not args.transcript and not args.clip_ranges
                      and os.environ.get("EARLY_AUDIO", "1").strip() != "0"
                      and not os.environ.get("MAX_SOURCE_MINUTES", "").strip()
                      and not os.path.exists(os.path.join(output_dir, TRANSCRIPT_CHECKPOINT)))
@@ -2992,7 +3095,8 @@ if __name__ == '__main__':
     # cap_source_duration). Must run before anything reads the file.
     if os.environ.get("MAX_SOURCE_MINUTES", "").strip():
         input_video = cap_source_duration(input_video, os.environ["MAX_SOURCE_MINUTES"],
-                                          start_seconds=os.environ.get("SOURCE_START_SECONDS", 0))
+                                          start_seconds=os.environ.get("SOURCE_START_SECONDS", 0),
+                                          precise=bool(args.clip_ranges))
     elif os.environ.get("SOURCE_CAP_MINUTES", "").strip():
         # Whole-video metered job: never process more than was reserved.
         def _stamp(path):
@@ -3141,7 +3245,13 @@ if __name__ == '__main__':
         yt = replay_ok and str(source_meta.get('extractor') or '').lower().startswith('youtube')
         replay_heat = source_meta.get('heatmap') if yt and features.enabled("heatmap_signal") else None
         vision = False
-        if (transcript is not None and early_clips
+        if args.clip_ranges:
+            with timing.step("exact_clips"):
+                clips_data = exact_clips(
+                    transcript, duration, json.loads(args.clip_ranges),
+                    float(os.environ.get("SOURCE_START_SECONDS", "0") or 0),
+                    source_meta.get('title') or video_title, source_meta.get('chapters'))
+        elif (transcript is not None and early_clips
                 and transcript is early_state["transcript"]):
             print("♻️ Using the clips Gemini picked while the video downloaded.")
             clips_data = early_clips
@@ -3212,6 +3322,7 @@ if __name__ == '__main__':
             # again and reproduce the render settings, so record both. The
             # basename is enough — the file sits in the job dir (URL jobs with
             # --keep-original) or in uploads/ (upload jobs).
+            from silentshorts.pipeline import range_ingest
             range_ingest.record_source(clips_data, input_video, source_pieces,
                                        args.url if range_mode else None, duration, range_mode)
             clips_data['output_format'] = output_format
@@ -3255,9 +3366,17 @@ if __name__ == '__main__':
                     # permanent: paying could not remove it from clips already
                     # made. Each worker writes only its own clip dict, so the
                     # re-dump after the pool is race-free.
+                    from silentshorts.layouts import tweet_card
+                    card = None
+                    if tweet_card.enabled() and output_format in ("auto", "vertical"):
+                        card_config = tweet_card.load_config()
+                        card = tweet_card.build_card(
+                            card_config,
+                            lambda: card_headline(clip, transcript, start, end, emoji=""),
+                            seed=f"{os.path.basename(os.path.abspath(output_dir))}:{i}")
                     with timing.step("reframe"):
                         success = render_clip(clip_temp_path, clip_final_path, output_format,
-                                              subtitle_band=source_subtitle_band)
+                                              subtitle_band=source_subtitle_band, card=card)
                     if success:
                         print(f"   🎞️ Clip {i+1} framed")
                     deliver_path = clip_final_path
@@ -3273,7 +3392,8 @@ if __name__ == '__main__':
                             hook_grounding.reground(clip_final_path, clip, transcript, start, end)
                     captioned = None
                     split_ranges = _layouts.split_ranges(clip['layout_ranges'])
-                    if success and os.environ.get("AUTO_HOOK") == "1":
+                    carded = tweet_card.margin_for(clip['layout_ranges']) is not None
+                    if success and os.environ.get("AUTO_HOOK") == "1" and not carded:
                         # Captions ride the hook's ffmpeg (one decode, two
                         # outputs) when both are on; see auto_hook_clip.
                         plan = None
