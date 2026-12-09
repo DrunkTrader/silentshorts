@@ -156,3 +156,16 @@ def test_card_headline_falls_back_to_the_hook_when_the_llm_fails(monkeypatch):
     monkeypatch.setattr(main, "_run_gemini_stage", boom)
     assert main.card_headline({"viral_hook_text": "He lived"}, {"language": "en", "segments": []}, 0, 4) \
         == f"He lived {tweet_card.SKULL}"
+
+
+def test_tweet_card_is_a_selectable_layout_for_jobs():
+    app_module = pytest.importorskip("silentshorts.api.app")
+    assert app_module.layout_env(["tweet_card"]) == {"TWEET_CARD": "1"}
+    assert app_module.layout_env(["auto", "tweet_card"]) == {"AUTO_LAYOUT": "1", "TWEET_CARD": "1"}
+    assert app_module.layout_env(["none"]) == {"AUTO_LAYOUT": "0"}
+
+
+def test_mcp_process_video_lists_the_tweet_card_layout():
+    mcp_server = pytest.importorskip("silentshorts.api.mcp_server")
+    tool = next(t for t in mcp_server.TOOLS if t["name"] == "process_video")
+    assert "tweet_card" in tool["inputSchema"]["properties"]["layouts"]["items"]["enum"]

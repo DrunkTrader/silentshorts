@@ -3878,6 +3878,7 @@ LAYOUT_ENV = {
     "screencast": "SCREENCAST_LAYOUT",  # slides/screen share over the speaker
     "speaker_cut": "SPEAKER_CUT",     # hard cuts to whoever is talking
     "punch_in": "PUNCH_IN",           # small push on the clip's beats
+    "tweet_card": "TWEET_CARD",       # clip in a tweet-style card over a blurred backdrop
 }
 
 # Stacking and cutting both need to know who is speaking.

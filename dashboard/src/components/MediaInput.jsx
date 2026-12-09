@@ -400,6 +400,7 @@ export default function MediaInput({ onProcess, isProcessing }) {
                                     <option value="auto">Auto (AI picks per video)</option>
                                     <option value="split">Two speakers stacked</option>
                                     <option value="screencast">Screen over presenter</option>
+                                    <option value="tweet_card">Tweet card (clip in a post)</option>
                                     <option value="none">Single crop only</option>
                                 </select>
                             </div>

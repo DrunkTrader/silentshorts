@@ -116,7 +116,7 @@ TOOLS = [
                 "layouts": {
                     "type": "array",
                     "items": {"type": "string",
-                              "enum": ["auto", "split", "screencast", "speaker_cut", "punch_in"]},
+                              "enum": ["auto", "split", "screencast", "speaker_cut", "punch_in", "tweet_card"]},
                     "description": "Optional extra reframe layouts. 'auto' lets AI pick per video.",
                 },
                 "output_format": {
