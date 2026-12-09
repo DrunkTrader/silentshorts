@@ -67,3 +67,49 @@ def test_enabled_reads_the_job_env(monkeypatch):
     assert not tweet_card.enabled()
     monkeypatch.setenv("TWEET_CARD", "1")
     assert tweet_card.enabled()
+
+
+def test_clamp_headline_caps_length_and_ends_with_the_skull():
+    long = "word " * 60
+    out = tweet_card.clamp_headline(long)
+    assert len(out) <= tweet_card.HEADLINE_MAX
+    assert out.endswith(tweet_card.SKULL)
+    assert tweet_card.clamp_headline("He lived!") == f"He lived {tweet_card.SKULL}"
+    assert tweet_card.clamp_headline(f"Already {tweet_card.SKULL}") == f"Already {tweet_card.SKULL}"
+    assert tweet_card.clamp_headline("   ") == ""
+
+
+def test_margin_applies_only_to_clips_the_card_rendered():
+    card = [{"start": 0, "end": 5, "layout": "tweet_card"}]
+    assert tweet_card.margin_for(card) == tweet_card.caption_margin_v()
+    assert tweet_card.margin_for([{"start": 0, "end": 5, "layout": "split"}]) is None
+    assert tweet_card.margin_for([]) is None
+
+
+def test_filtergraph_places_the_clip_in_the_window_under_the_card():
+    graph = tweet_card.filtergraph()
+    w = tweet_card.WINDOW
+    assert f"scale={w['w']}:{w['h']}" in graph
+    assert f"overlay={w['x']}:{w['y']}" in graph
+    assert graph.index(f"overlay={w['x']}:{w['y']}") < graph.index("[1:v]overlay=0:0")
+    assert f"scale={tweet_card.FRAME_W}:{tweet_card.FRAME_H}" in graph
+
+
+def test_failed_card_render_falls_back_to_the_plain_layout(monkeypatch, tmp_path):
+    pytest.importorskip("cv2")
+    from silentshorts.pipeline import main
+
+    calls = []
+    monkeypatch.setattr(main, "trim_subtitle_band", lambda path, band: path)
+    monkeypatch.setattr(main, "_render_clip", lambda *a, **k: calls.append("plain") or True)
+
+    def boom(*a, **k):
+        raise RuntimeError("no remotion here")
+
+    monkeypatch.setattr(tweet_card, "render", boom)
+    out = str(tmp_path / "out.mp4")
+    assert main.render_clip("in.mp4", out, "vertical", card=tweet_card.TweetCardConfig()) is True
+    assert calls == ["plain"]
+    calls.clear()
+    assert main.render_clip("in.mp4", out, "horizontal", card=tweet_card.TweetCardConfig()) is True
+    assert calls == ["plain"]

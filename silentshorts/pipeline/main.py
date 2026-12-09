@@ -1449,12 +1449,18 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
             output_dir, f"autosubs_{generation_id}_{uuid.uuid4().hex[:8]}.ass")
         out_path = os.path.join(output_dir, f"subtitled_{generation_id}_{stem}")
 
+        from silentshorts.layouts import layout_ranges as _layouts
+        from silentshorts.layouts import tweet_card
+        sidecar = _layouts.read(clip_path)
         if split_ranges is None:
-            from silentshorts.layouts import layout_ranges as _layouts
-            split_ranges = _layouts.split_ranges(_layouts.read(clip_path))
+            split_ranges = _layouts.split_ranges(sidecar)
+        margin = tweet_card.margin_for(sidecar)
+        if margin is not None:
+            style = {**style, "font_size": round(style["font_size"] * tweet_card.CAPTION_FONT_SCALE)}
         if not _subs.generate_ass(
                 transcript, clip_start, clip_end, ass_path,
                 split_ranges=split_ranges,
+                **({} if margin is None else {"margin_v": margin}),
                 max_chars=style["max_chars"], max_duration=style["max_duration"],
                 alignment=style["alignment"], fontsize=style["font_size"],
                 font_name=style["font_name"], font_color=style["font_color"],
@@ -1610,7 +1616,7 @@ def trim_subtitle_band(input_video, band):
 
 def render_clip(input_video, final_output_video, output_format="auto",
                 force_strategy=None, crop_overrides=None, watermark=False,
-                subtitle_band=None):
+                subtitle_band=None, card=None):
     """Route a cut clip through the right renderer for the chosen output format.
     vertical/auto -> 9:16 reframe, square -> 1:1 reframe, horizontal -> keep.
     ``force_strategy`` (e.g. 'WIDE'/'TRACK') pins every scene's layout — the
@@ -1622,14 +1628,37 @@ def render_clip(input_video, final_output_video, output_format="auto",
     ``subtitle_band`` (the job metadata's ``source_subtitle_band``) trims the
     source's own burned-in subtitles off the bottom first, so our captions are
     the only text layer. Every render from the source passes it: the job, the
-    recut and the editor's re-render."""
+    recut and the editor's re-render.
+    ``card`` (a tweet_card.TweetCardConfig) renders the Tweet Card template
+    instead of the reframe; a failure of it falls back to the reframe."""
     trimmed = trim_subtitle_band(input_video, subtitle_band)
     try:
+        if card is not None and output_format in ("auto", "vertical"):
+            if _render_tweet_card(trimmed, final_output_video, card, watermark):
+                return True
         return _render_clip(trimmed, final_output_video, output_format,
                             force_strategy, crop_overrides, watermark)
     finally:
         if trimmed != input_video and os.path.exists(trimmed):
             os.remove(trimmed)
+
+
+def _render_tweet_card(input_video, final_output_video, card, watermark):
+    from silentshorts.layouts import tweet_card
+    try:
+        with timing.step("tweet_card"), timing.encode():
+            tweet_card.render(input_video, final_output_video, card)
+    except Exception as e:
+        detail = f"{type(e).__name__}: {e}"
+        if isinstance(e, subprocess.CalledProcessError):
+            tail = (e.stderr or b"").decode(errors="replace").strip().splitlines()[-3:]
+            detail = f"exit {e.returncode}: {' | '.join(tail)[-300:]}"
+        print(f"   ⚠️ Tweet Card failed ({detail}) — rendering the plain vertical layout.")
+        return False
+    print(f"   🐦 Tweet Card rendered: {final_output_video}")
+    if watermark:
+        apply_watermark(final_output_video)
+    return True
 
 
 def _render_clip(input_video, final_output_video, output_format,
@@ -3255,9 +3284,14 @@ if __name__ == '__main__':
                     # permanent: paying could not remove it from clips already
                     # made. Each worker writes only its own clip dict, so the
                     # re-dump after the pool is race-free.
+                    from silentshorts.layouts import tweet_card
+                    card = None
+                    if tweet_card.enabled() and output_format in ("auto", "vertical"):
+                        card = tweet_card.TweetCardConfig.from_env(
+                            headline=tweet_card.clamp_headline(clip.get('viral_hook_text') or ''))
                     with timing.step("reframe"):
                         success = render_clip(clip_temp_path, clip_final_path, output_format,
-                                              subtitle_band=source_subtitle_band)
+                                              subtitle_band=source_subtitle_band, card=card)
                     if success:
                         print(f"   🎞️ Clip {i+1} framed")
                     deliver_path = clip_final_path
@@ -3273,7 +3307,8 @@ if __name__ == '__main__':
                             hook_grounding.reground(clip_final_path, clip, transcript, start, end)
                     captioned = None
                     split_ranges = _layouts.split_ranges(clip['layout_ranges'])
-                    if success and os.environ.get("AUTO_HOOK") == "1":
+                    carded = tweet_card.margin_for(clip['layout_ranges']) is not None
+                    if success and os.environ.get("AUTO_HOOK") == "1" and not carded:
                         # Captions ride the hook's ffmpeg (one decode, two
                         # outputs) when both are on; see auto_hook_clip.
                         plan = None
