@@ -1755,3 +1755,239 @@ def test_uploaded_clip_text_omits_drive_when_receiver_has_none(tmp_path):
     rec = {"i": 0, "title": "T", "state": "uploaded", "youtube_url": "https://youtu.be/X", "drive_link": None}
     text = r.bot.clip_text(rec)
     assert "✅ On YouTube: https://youtu.be/X" in text and "Drive" not in text
+AVATAR_ID = "a" * 32
+def card_panel(rig):
+    rig.routes["POST /api/process"] = httpx.Response(200, json={"job_id": "j1"})
+    run(rig.bot.handle_update(msg("https://example.com/clip.mp4")))
+    press(rig, "s:lay:tweet_card")
+def say(rig, text):
+    run(rig.bot.handle_update(msg(text)))
+def card_sent(rig):
+    body = form(rig.named("POST /api/process")[0])
+    return json.loads(body["tweet_card"]) if "tweet_card" in body else None
+def keyboard_labels(rig):
+    kb = last_json(rig, "editMessageReplyMarkup")["reply_markup"]["inline_keyboard"]
+    return [b["text"] for row in kb for b in row]
+def test_panel_offers_card_details_only_for_tweet_card(rig):
+    run(rig.bot.handle_update(msg("https://example.com/clip.mp4")))
+    first = last_json(rig, "sendMessage")
+    assert "Tweet card" not in first["text"] and "m:tc" not in json.dumps(first["reply_markup"])
+    press(rig, "s:lay:tweet_card")
+    edited = last_json(rig, "editMessageText")
+    assert "Tweet card: defaults" in edited["text"]
+    assert "Tweet card details" in json.dumps(edited["reply_markup"], ensure_ascii=False)
+    press(rig, "s:lay:split")
+    assert "Tweet card" not in last_json(rig, "editMessageText")["text"]
+def test_details_menu_offers_every_field_and_skip(rig):
+    card_panel(rig)
+    press(rig, "m:tc")
+    labels = " | ".join(keyboard_labels(rig))
+    for word in ("Headline", "Footer", "Date", "Stats", "Name", "Handle", "Verified badge", "Avatar",
+                 "Skip, use defaults", "Start"):
+        assert word in labels
+    assert "Reset to defaults" not in labels and "Save as my default" not in labels
+def test_start_without_changes_sends_no_tweet_card(rig):
+    card_panel(rig)
+    press(rig, "go")
+    assert card_sent(rig) is None
+    assert form(rig.named("POST /api/process")[0])["layouts"] == "tweet_card"
+def test_changed_fields_are_sent_as_a_partial_config(rig):
+    card_panel(rig)
+    press(rig, "m:tc", "tw:hl")
+    assert "double stars" in rig.texts()[-1]
+    say(rig, "**Wow** that was close")
+    assert "Tweet card: headline changed" in last_json(rig, "editMessageText")["text"]
+    press(rig, "tw:st")
+    say(rig, "2.5m 54.5k 792")
+    press(rig, "tw:ft")
+    say(rig, "off")
+    press(rig, "tw:dt")
+    say(rig, "auto")
+    press(rig, "tw:nm")
+    say(rig, "My Show")
+    press(rig, "tw:hd")
+    say(rig, "myshow")
+    press(rig, "tc:vb", "go")
+    assert card_sent(rig) == {
+        "headline": {"text": "**Wow** that was close"},
+        "stats": {"retweets": "2.5M", "quote_tweets": "54.5K", "likes": "792"},
+        "footer": {"enabled": False}, "date": {"enabled": True, "text": "auto"},
+        "profile": {"name": "My Show", "handle": "@myshow", "show_badge": True}}
+def test_skip_drops_every_change(rig):
+    card_panel(rig)
+    press(rig, "tw:hl")
+    say(rig, "Changed my mind")
+    press(rig, "tk")
+    assert card_sent(rig) is None
+    assert "j1" in rig.bot.data["job_settings"] and rig.bot.data["job_settings"]["j1"]["tc"] == {}
+def test_reset_and_auto_words_clear_overrides(rig):
+    card_panel(rig)
+    press(rig, "tw:hl")
+    say(rig, "Something")
+    press(rig, "tw:hl")
+    say(rig, "auto")
+    assert rig.bot.data["panels"][str(CHAT)]["7"]["s"]["tc"] == {}
+    press(rig, "tw:nm")
+    say(rig, "Someone")
+    press(rig, "tc:reset")
+    assert rig.bot.data["panels"][str(CHAT)]["7"]["s"]["tc"] == {}
+@pytest.mark.parametrize("field,bad,hint", [
+    ("st", "lots of likes", "three counts"), ("st", "1M 2M", "three counts"),
+    ("st", "1X 2 3", "three counts"), ("hd", "bad handle!", "handle is letters"),
+    ("hd", "@" + "x" * 41, "handle is letters"), ("nm", "n" * 61, "over 60"),
+    ("hl", "h" * 201, "over 200"), ("ft", "f" * 81, "over 80"), ("dt", "d" * 81, "over 80")])
+def test_bad_input_is_rejected_with_a_message_and_never_blocks(rig, field, bad, hint):
+    card_panel(rig)
+    press(rig, f"tw:{field}")
+    say(rig, bad)
+    assert hint in rig.texts()[-1] and "Nothing changed" in rig.texts()[-1]
+    assert rig.bot.data["panels"][str(CHAT)]["7"]["s"]["tc"] == {}
+    press(rig, "go")
+    assert card_sent(rig) is None and "Queued job j1" in rig.texts()[-1]
+def test_handle_gets_its_at_sign(rig):
+    card_panel(rig)
+    press(rig, "tw:hd")
+    say(rig, "@already")
+    press(rig, "tw:hd")
+    say(rig, "added")
+    assert rig.bot.data["panels"][str(CHAT)]["7"]["s"]["tc"] == {"profile": {"handle": "@added"}}
+def photo_rig(rig, status=200, body=None, file_size=100):
+    rig.routes["getFile"] = ok({"file_path": "photos/a.jpg"})
+    rig.routes["a.jpg"] = httpx.Response(200, content=b"\xff\xd8fakejpeg")
+    rig.routes["POST /api/tweet-card/avatar"] = httpx.Response(
+        status, json=body if body is not None else {"id": AVATAR_ID, "url": "/thumbnails/x.png"})
+    card_panel(rig)
+    press(rig, "tw:av")
+    return msg(None, photo=[{"file_id": "small", "file_size": 10},
+                            {"file_id": "big", "file_size": file_size}])
+def test_photo_avatar_is_uploaded_and_referenced_by_id(rig):
+    update = photo_rig(rig)
+    run(rig.bot.handle_update(update))
+    upload = rig.named("POST /api/tweet-card/avatar")[0]
+    assert b"fakejpeg" in upload.content
+    assert json.loads(rig.named("getFile")[0].content) == {"file_id": "big"}
+    assert rig.texts()[-1] == "Avatar set."
+    press(rig, "go")
+    assert card_sent(rig) == {"profile": {"avatar": AVATAR_ID}}
+def test_image_file_avatar_is_accepted(rig):
+    photo_rig(rig)
+    run(rig.bot.handle_update(msg(None, document={"file_id": "d1", "file_size": 50,
+                                                  "mime_type": "image/png", "file_name": "me.png"})))
+    assert b'filename="me.png"' in rig.named("POST /api/tweet-card/avatar")[0].content
+    assert rig.texts()[-1] == "Avatar set."
+def test_avatar_rejects_a_non_image(rig):
+    photo_rig(rig)
+    run(rig.bot.handle_update(msg(None, document={"file_id": "d1", "file_size": 50,
+                                                  "mime_type": "application/pdf"})))
+    assert "not an image" in rig.texts()[-1]
+    assert rig.named("POST /api/tweet-card/avatar") == []
+    press(rig, "go")
+    assert card_sent(rig) is None
+def test_avatar_rejects_text_and_too_large(rig):
+    photo_rig(rig)
+    say(rig, "here you go")
+    assert "not an image" in rig.texts()[-1]
+    press(rig, "tw:av")
+    run(rig.bot.handle_update(msg(None, document={"file_id": "d1", "file_size": 6_000_000,
+                                                  "mime_type": "image/png"})))
+    assert "over 5 MB" in rig.texts()[-1] and rig.named("POST /api/tweet-card/avatar") == []
+@pytest.mark.parametrize("status,body,shown", [
+    (415, {"detail": "That file is not a usable image."}, "not a usable image"),
+    (413, {"detail": "The image is larger than 5 MB."}, "larger than 5 MB"),
+    (0, None, "not reachable")])
+def test_avatar_api_errors_are_shown_and_leave_the_card_alone(rig, status, body, shown):
+    update = photo_rig(rig, status=status or 200, body=body or {})
+    if status == 0:
+        def boom(req):
+            raise httpx.ConnectError("down")
+        rig.routes["POST /api/tweet-card/avatar"] = boom
+    run(rig.bot.handle_update(update))
+    assert shown in rig.texts()[-1] and "Could not use that image" in rig.texts()[-1]
+    assert rig.bot.data["panels"][str(CHAT)]["7"]["s"]["tc"] == {}
+def test_avatar_default_word_clears_it(rig):
+    run(rig.bot.handle_update(photo_rig(rig)))
+    press(rig, "tw:av")
+    say(rig, "default")
+    assert rig.bot.data["panels"][str(CHAT)]["7"]["s"]["tc"] == {}
+def test_server_400_keeps_the_panel_open(rig):
+    card_panel(rig)
+    rig.routes["POST /api/process"] = httpx.Response(
+        400, json={"detail": "Invalid tweet_card config: profile.avatar: unknown avatar id"})
+    press(rig, "tw:hl")
+    say(rig, "Keep me")
+    press(rig, "go")
+    assert "unknown avatar id" in rig.texts()[-1]
+    panel = rig.bot.data["panels"][str(CHAT)]["7"]
+    assert panel["s"]["tc"] == {"headline": {"text": "Keep me"}}
+    shown = last_json(rig, "editMessageText")
+    assert "Skip, use defaults" in json.dumps(shown["reply_markup"], ensure_ascii=False)
+    assert "refused the card details" in shown["text"]
+    rig.routes["POST /api/process"] = httpx.Response(200, json={"job_id": "j9"})
+    press(rig, "tk")
+    assert "tweet_card" not in form(rig.named("POST /api/process")[-1])
+    assert "j9" in rig.bot.data["job_settings"]
+def test_save_as_my_default_merges_with_the_saved_profile(rig):
+    saved = {"profile": {"name": "Old Name", "handle": "@old"}, "footer": {"text": "kept"}}
+    rig.routes["GET /api/tweet-card/profile"] = httpx.Response(200, json={"config": saved, "effective": {}})
+    rig.routes["PUT /api/tweet-card/profile"] = httpx.Response(200, json={"config": {}})
+    card_panel(rig)
+    press(rig, "tc:save")
+    assert "Nothing changed" in last_json(rig, "answerCallbackQuery")["text"]
+    assert rig.named("PUT /api/tweet-card/profile") == []
+    press(rig, "tw:hd")
+    say(rig, "@fresh")
+    assert "Save as my default" in " ".join(keyboard_labels_after(rig))
+    press(rig, "tc:save")
+    put = json.loads(rig.named("PUT /api/tweet-card/profile")[0].content)
+    assert put == {"profile": {"name": "Old Name", "handle": "@fresh"}, "footer": {"text": "kept"}}
+    assert "Saved as your default" in last_json(rig, "answerCallbackQuery")["text"]
+def keyboard_labels_after(rig):
+    kb = last_json(rig, "editMessageText")["reply_markup"]["inline_keyboard"]
+    return [b["text"] for row in kb for b in row]
+def test_save_as_my_default_shows_the_api_message(rig):
+    rig.routes["GET /api/tweet-card/profile"] = httpx.Response(200, json={"config": {}})
+    rig.routes["PUT /api/tweet-card/profile"] = httpx.Response(400, json={"detail": "Invalid tweet_card config: x"})
+    card_panel(rig)
+    press(rig, "tw:nm")
+    say(rig, "Someone")
+    press(rig, "tc:save")
+    assert "Not saved: Invalid tweet_card config: x" in last_json(rig, "answerCallbackQuery")["text"]
+def test_old_presets_load_and_unknown_keys_are_dropped():
+    old = {k: v for k, v in tb.DEFAULTS.items() if k != "tc"}
+    assert tb.clean_settings(old)["tc"] == {}
+    messy = {**old, "lay": "tweet_card", "tc": {
+        "headline": {"text": "hi", "bogus": 1, "highlight": "none"}, "nope": {"a": 1},
+        "stats": {"likes": "lots", "retweets": "1K"}, "profile": {"avatar": "../etc", "name": "N"},
+        "footer": "not a dict"}}
+    assert tb.clean_settings(messy)["tc"] == {"headline": {"text": "hi"}, "stats": {"retweets": "1K"},
+                                              "profile": {"name": "N"}}
+    assert tb.clean_settings({**old, "tc": "junk"})["tc"] == {}
+def test_card_details_persist_in_presets_and_load_back(rig):
+    card_panel(rig)
+    press(rig, "tw:hl")
+    say(rig, "Saved headline")
+    press(rig, "sv")
+    say(rig, "cards")
+    press(rig, "tw:hl")
+    say(rig, "auto")
+    assert rig.bot.data["presets"][str(CHAT)]["cards"]["tc"] == {"headline": {"text": "Saved headline"}}
+    press(rig, "ld", "l:cards")
+    assert "Tweet card: headline changed" in last_json(rig, "editMessageText")["text"]
+    press(rig, "go")
+    assert card_sent(rig) == {"headline": {"text": "Saved headline"}}
+def test_card_details_are_ignored_for_other_layouts(rig):
+    card_panel(rig)
+    press(rig, "tw:hl")
+    say(rig, "Hidden")
+    press(rig, "s:lay:split", "go")
+    assert card_sent(rig) is None
+    press(rig, "tw:hl")
+    assert rig.bot.data["awaiting"] == {}
+def test_expired_panel_answers_politely(rig):
+    card_panel(rig)
+    press(rig, "tw:hl")
+    rig.bot.data["panels"][str(CHAT)].clear()
+    say(rig, "Late")
+    assert "panel is gone" in rig.texts()[-1]
+def test_help_mentions_tweet_card_details():
+    assert "Tweet card details" in tb.HELP
