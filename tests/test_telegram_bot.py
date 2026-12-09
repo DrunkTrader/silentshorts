@@ -143,6 +143,20 @@ def test_start_sends_exactly_the_chosen_fields(rig):
     assert rig.bot.data["job_settings"]["j1"]["priv"] == "public"
 
 
+def test_tweet_card_layout_is_offered_and_forces_vertical(rig):
+    rig.routes["POST /api/process"] = httpx.Response(200, json={"job_id": "j2"})
+    run(rig.bot.handle_update(msg("https://example.com/clip.mp4")))
+    press(rig, "s:fmt:square", "s:lay:tweet_card")
+    panel = last_json(rig, "editMessageText")
+    assert "Layout: tweet card" in panel["text"] and "Tweet Card needs it" in panel["text"]
+    press(rig, "s:fmt:horizontal")
+    assert "Tweet Card needs vertical" in last_json(rig, "answerCallbackQuery")["text"]
+    press(rig, "go")
+    body = form(rig.named("POST /api/process")[0])
+    assert body["layouts"] == "tweet_card" and body["output_format"] == "vertical"
+def test_old_preset_with_tweet_card_and_square_is_cleaned(rig):
+    s = tb.clean_settings({**tb.DEFAULTS, "lay": "tweet_card", "fmt": "square"})
+    assert s["lay"] == "tweet_card" and s["fmt"] == "vertical"
 def test_language_buttons_and_old_presets(rig):
     run(rig.bot.handle_update(msg("https://youtu.be/abc")))
     panel = last_json(rig, "sendMessage")

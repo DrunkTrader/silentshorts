@@ -65,7 +65,7 @@ NO_UPLOAD = ("\n\nUpload to YouTube is off: N8N_UPLOAD_WEBHOOK_URL is not set on
 # (see form_fields); privacy only travels to the n8n upload.
 OPTIONS = {
     "cap": ("Captions", ("off", *CAPTION_PRESETS)),
-    "lay": ("Layout", ("auto", "none", "split", "screencast", "speaker_cut")),  # app.layout_env
+    "lay": ("Layout", ("auto", "none", "split", "screencast", "speaker_cut", "tweet_card")),  # app.layout_env
     "fmt": ("Format", ("vertical", "square", "horizontal")),
     "hook": ("Hook", ("off", *HOOK_STYLES)),
     "n": ("Clips", ("auto", "3", "5", "8", "10")),
@@ -200,7 +200,7 @@ def clean_settings(s) -> dict:
                   if isinstance(src, dict) and isinstance(src.get("id"), str)
                   and _ID_RE.match(src["id"]) else None)
     out["spl"] = "on" if s.get("spl") == "on" else "off"
-    if out["spl"] == "on":
+    if out["spl"] == "on" or out["lay"] == "tweet_card":
         out["fmt"] = "vertical"
     return out
 
@@ -587,6 +587,8 @@ class IntakeBot:
         lines = [f"{label}: {_label(s[k])}" for k, (label, _) in OPTIONS.items()]
         if s["spl"] == "on":
             lines[list(OPTIONS).index("fmt")] += " (split screen needs it)"
+        elif s["lay"] == "tweet_card":
+            lines[list(OPTIONS).index("fmt")] += " (Tweet Card needs it)"
         lines.append(IntakeBot.split_line(s))
         note = f"\n\n⚠️ {panel['note']}" if panel.get("note") else ""
         return f"New job: {what}\n\n" + "\n".join(lines) + note + "\n\nPick options, then press Start."
@@ -735,6 +737,11 @@ class IntakeBot:
                 panel.pop("note", None)
             elif key == "fmt" and s["spl"] == "on" and val != "vertical":
                 return "Split screen needs vertical. Turn split screen off first."
+            elif key == "fmt" and s["lay"] == "tweet_card" and val != "vertical":
+                return "Tweet Card needs vertical. Pick another layout first."
+            elif key == "lay" and val == "tweet_card":
+                s["lay"] = val
+                s["fmt"] = "vertical"
             elif key in OPTIONS and val in OPTIONS[key][1] or key in SPLIT_OPTIONS and val in SPLIT_OPTIONS[key][1]:
                 s[key] = val
             else:
