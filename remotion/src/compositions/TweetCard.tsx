@@ -14,7 +14,7 @@ const STATS_START = 30;
 const STATS_FLOOR = 20;
 const STATS_GAP_RATIO = 1.43;
 const HEADLINE_LINES = 2;
-const LINE_HEIGHT = 1.0;
+const LINE_HEIGHT = 1.1;
 const ELLIPSIS = "…";
 
 const ICONS = [
@@ -62,11 +62,12 @@ const fitHeadline = (
   start: number,
   first: string,
   rest: string,
+  height: number,
 ): { size: number; lines: Token[][] } => {
   const tokens: Token[] = words.map((w) => ({ text: w.text, color: w.part === "first" ? first : rest, glue: !!w.glue }));
   for (let size = start; size >= HEADLINE_FLOOR; size -= 2) {
     const lines = wrap(tokens, size, width, family);
-    if (lines.length <= HEADLINE_LINES) return { size, lines };
+    if (lines.length <= HEADLINE_LINES && lines.length * size * LINE_HEIGHT <= height) return { size, lines };
   }
   return { size: HEADLINE_FLOOR, lines: clamp(wrap(tokens, HEADLINE_FLOOR, width, family), HEADLINE_FLOOR, width, family, rest) };
 };
@@ -127,6 +128,7 @@ export const TweetCard: React.FC<TweetCardProps> = (props) => {
           headline.size ?? HEADLINE_START,
           headline.firstColor,
           headline.restColor,
+          boxes.headline.h,
         ),
         statsSize: boxes.stats_row ? fitStats(stats.items, boxes.stats_row.w, stats.font) : STATS_START,
       });
