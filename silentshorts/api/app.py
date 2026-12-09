@@ -465,14 +465,14 @@ def plan_source_range(probed_minutes, source_range):
         return None
     start_raw, end_raw = source_range
     duration = max(0.0, float(probed_minutes) * 60.0)
+    open_end = end_raw in (None, "")
     try:
-        start = float(start_raw) if start_raw not in (None, "") else 0.0
-        end = float(end_raw) if end_raw not in (None, "") else duration
+        start = max(0.0, float(start_raw) if start_raw not in (None, "") else 0.0)
+        end = float(end_raw) if not open_end else (duration or start + UNKNOWN_SPAN_SECONDS)
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="source_start / source_end must be seconds.")
-    start = max(0.0, start)
     end = min(duration, end) if duration else end
-    if start <= 1.0 and (not duration or end >= duration - 1.0):
+    if start <= 1.0 and (end >= duration - 1.0 if duration else open_end):
         return None
     if end - start < MIN_RANGE_SECONDS:
         raise HTTPException(status_code=400, detail=(
@@ -480,6 +480,17 @@ def plan_source_range(probed_minutes, source_range):
     return {"start_seconds": round(start, 3), "end_seconds": round(end, 3)}
 
 
+def unmetered_partial(source_range, duration_s=0.0):
+    """The cut for a range on a job that reserves no minutes (self-host, or a
+    caller on their own key): the same dict ``reserve_process_minutes`` returns
+    for a chosen range, or None. ``duration_s`` 0 means the source was not
+    probed (a URL), so an open end runs to the end of whatever is downloaded."""
+    chosen = plan_source_range(duration_s / 60.0, source_range)
+    if chosen is None:
+        return None
+    minutes = max(1, int((chosen["end_seconds"] - chosen["start_seconds"]) // 60))
+    return {"processed_minutes": minutes,
+            "total_minutes": max(minutes, int(duration_s // 60)), **chosen, "chosen": True}
 def _apply_source_cut(env, partial):
     """Put a partial job's cut in the main.py env (MAX_SOURCE_MINUTES, and
     SOURCE_START_SECONDS for a chosen range), or clear it.
@@ -524,6 +535,8 @@ def _parse_source_range(start, end):
 
 # A stretch shorter than this cannot hold a 30-60 s clip or two.
 MIN_RANGE_SECONDS = 60
+# An open-ended range on a source nobody probed: far past any video.
+UNKNOWN_SPAN_SECONDS = 24 * 3600
 
 # URL probes made for the dashboard's cost line, reused by /api/process when
 # the user submits the same link: (owner, url) -> (monotonic, minutes).
@@ -4596,10 +4609,13 @@ async def process_endpoint(
     # A refusal (402 quota, 429 job limit, 400 unreadable source) deletes the
     # source it was handed instead of leaving up to MAX_FILE_SIZE_MB on disk
     # until the retention sweep; an agent upload goes back to its slot.
+    source_range = _parse_source_range(source_start, source_end)
     try:
         user_id, priority, reservation_id, user_plan, partial = await reserve_process_minutes(
-            request, url, input_path, job_id, max_minutes=max_minutes,
-            source_range=_parse_source_range(source_start, source_end))
+            request, url, input_path, job_id, max_minutes=max_minutes, source_range=source_range)
+        if partial is None and reservation_id is None and source_range:
+            partial = unmetered_partial(
+                source_range, 0.0 if url or not input_path else _media_duration_seconds(input_path))
     except BaseException:
         _discard_rejected_source(input_path, job_output_dir,
                                  upload_slot=upload_slot, upload_id=upload_id)
