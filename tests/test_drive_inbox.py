@@ -1,16 +1,18 @@
 import json
 import os
+import re
 import shutil
 import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from silentshorts.integrations import drive_inbox
-from silentshorts.integrations.drive_inbox import Config, State, Watcher, is_video
+from silentshorts.integrations.drive_inbox import Config, State, Watcher, is_video, output_name
 from silentshorts.integrations.drive_rclone import (
-    DriveLayout, Rclone, RcloneError, fetch_clip, parse_mod_time, subprocess_runner)
+    DriveFile, DriveLayout, Rclone, RcloneError, fetch_clip, parse_mod_time, subprocess_runner)
 
 needs_rclone = pytest.mark.skipif(
     shutil.which("rclone") is None and not os.path.exists(os.path.expanduser("~/.local/bin/rclone")),
@@ -107,6 +109,10 @@ def world(tmp_path, monkeypatch):
     return SimpleNamespace(drive=drive, layout=layout, make=make, add=add, out=out, tmp=tmp_path)
 
 
+def folder(rel, file_id=""):
+    return output_name(DriveFile(path=rel, id=file_id, size=0, mod_time=datetime.now(timezone.utc)))
+
+
 def drive_files(world, folder):
     root = world.drive / folder
     return sorted(str(p.relative_to(root)).replace(os.sep, "/") for p in root.rglob("*") if p.is_file()) if root.exists() else []
@@ -123,17 +129,40 @@ def test_nested_videos_are_processed_oldest_first_and_moved_keeping_their_path(w
     assert api.uploads == ["old.mov", "later.mp4"]
     assert drive_files(world, "done_silentshorts") == ["later.mp4", "shows/ep1/old.mov"]
     assert drive_files(world, "input_silentshorts") == ["notes.txt"]
-    assert drive_files(world, "output_silentshorts") == [
-        "later/later_clip_1.mp4", "later/later_metadata.json",
-        "old/old_clip_1.mp4", "old/old_metadata.json"]
+    later, old = folder("later.mp4"), folder("shows/ep1/old.mov")
+    assert drive_files(world, "output_silentshorts") == sorted([
+        f"{later}/later_clip_1.mp4", f"{later}/later_metadata.json",
+        f"{old}/old_clip_1.mp4", f"{old}/old_metadata.json"])
     first = api.enqueues[0]
     assert first["job_id"] == "job1"
     assert first["source"]["kind"] == "drive" and first["source"]["name"] == "old.mov"
-    assert first["source"]["drive_output_path"].endswith("output_silentshorts/old")
+    assert first["source"]["drive_output_path"].endswith(f"output_silentshorts/{old}")
+    assert re.fullmatch(r"old-[0-9a-f]{6}", old)
     assert len(api.enqueues) == 2
     assert not os.path.exists(os.path.join(w.cfg.state_dir, "staging"))
     assert api.statuses[-1] == {"state": "idle", "current": None, "error": None}
     assert any(s["state"] == "processing" and s["current"] == "old.mov" for s in api.statuses)
+
+
+@needs_rclone
+def test_same_stem_in_different_folders_gets_separate_output_folders(world):
+    world.add("a/movie.mp4", age=5000)
+    world.add("b/movie.mp4", age=100)
+    w, api = world.make()
+    while w.poll_once():
+        pass
+    first, second = folder("a/movie.mp4"), folder("b/movie.mp4")
+    assert first != second and first.startswith("movie-") and second.startswith("movie-")
+    assert drive_files(world, "output_silentshorts") == sorted([
+        f"{first}/movie_clip_1.mp4", f"{first}/movie_metadata.json",
+        f"{second}/movie_clip_1.mp4", f"{second}/movie_metadata.json"])
+    assert [e["source"]["drive_output_path"].rsplit("/", 1)[-1] for e in api.enqueues] == [first, second]
+
+
+def test_the_suffix_comes_from_the_drive_id_when_there_is_one():
+    assert folder("a/movie.mp4", "id-1") != folder("a/movie.mp4", "id-2")
+    assert folder("a/movie.mp4", "id-1") == folder("b/movie.mp4", "id-1")
+    assert folder("a/movie.mp4", "id-1") == folder("a/movie.mp4", "id-1")
 
 
 @needs_rclone
@@ -198,7 +227,8 @@ def test_a_crash_midway_converges_without_reprocessing_or_duplicates(world, wher
     assert w2.poll_once() is False
     assert api.uploads == ["movie.mp4"]
     assert len(api.enqueues) == 1
-    assert drive_files(world, "output_silentshorts") == ["movie/movie_clip_1.mp4", "movie/movie_metadata.json"]
+    out = folder("sub/movie.mp4")
+    assert drive_files(world, "output_silentshorts") == [f"{out}/movie_clip_1.mp4", f"{out}/movie_metadata.json"]
     assert drive_files(world, "done_silentshorts") == ["sub/movie.mp4"]
     assert drive_files(world, "input_silentshorts") == []
 

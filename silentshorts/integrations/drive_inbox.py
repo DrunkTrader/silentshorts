@@ -9,6 +9,7 @@ stopped and never reprocesses a finished source or duplicates its clips.
 """
 import argparse
 import glob
+import hashlib
 import json
 import logging
 import os
@@ -80,6 +81,13 @@ class Config:
             api_output_dir=env.get("DRIVE_API_OUTPUT_DIR") or cls.api_output_dir,
             layout=env.get("DRIVE_LAYOUT") or "",
             target_clips=env.get("DRIVE_TARGET_CLIPS") or "")
+
+
+def output_name(f: DriveFile) -> str:
+    """The Drive output folder of a source: its stem plus a short suffix of its
+    Drive id (or path), so two videos with the same stem never share a folder."""
+    suffix = hashlib.sha1((f.id or f.path).encode()).hexdigest()[:6]
+    return f"{os.path.splitext(f.name)[0]}-{suffix}"
 
 
 def file_key(f: DriveFile):
@@ -248,7 +256,7 @@ class Watcher:
                         self._set(entry, State.NEW, job_id=None)
                         raise RuntimeError("the job produced no clips")
                     self._set(entry, State.UPLOADING_CLIPS,
-                              drive_output_path=f"{self.layout.output}/{os.path.splitext(f.name)[0]}",
+                              drive_output_path=f"{self.layout.output}/{output_name(f)}",
                               clips=[c.get("video_url") for c in clips])
                     return
                 if status in TERMINAL_FAILURES:
