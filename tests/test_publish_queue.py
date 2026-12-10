@@ -731,3 +731,59 @@ def test_endpoint_error_codes(api, rig):
     assert client.post("/api/publish-queue/enqueue", json={"job_id": "../etc", "source": drive()}).status_code == 400
     assert client.post("/api/publish-queue/enqueue", json={"job_id": UUID, "source": {"kind": "x"}}).status_code == 400
     assert client.post("/api/publish-queue/enqueue", json={"job_id": "1" * 8 + UUID[8:], "source": drive()}).status_code == 404
+
+
+# --- end to end: finished job -> pending -> scheduled -> fired -> uploaded --------------
+def test_end_to_end_through_the_api(api, rig):
+    client, _ = api
+    assert client.post("/api/publish-queue/enqueue", json={"job_id": UUID, "source": drive()}).json() == {"added": 2}
+    first = f"{UUID}:0"
+    assert client.get("/api/publish-queue").json()["items"][0]["state"] == "pending"
+    rig.routes[f"GET /api/status/{UUID}"] = httpx.Response(200, json={"result": {"clips": [
+        {**CLIP, "video_url": f"/videos/{UUID}/a.mp4"}, {**CLIP, "video_url": f"/videos/{UUID}/b.mp4"}]}})
+    rig.routes[f"GET /videos/{UUID}/a.mp4"] = httpx.Response(200, content=b"CLIPBYTES")
+    when = rig.clock[0] + timedelta(hours=1)
+    r = client.patch(f"/api/publish-queue/{first}", json={"action": "schedule", "publish_at": when.isoformat()})
+    assert r.status_code == 200 and r.json()["state"] == "scheduled"
+    run(rig.bot.run_due())
+    assert rig.uploads() == []
+    rig.clock[0] = when + timedelta(seconds=5)
+    async def fire():
+        await rig.bot.run_due()
+        await rig.settle()
+    run(fire())
+    got = client.get("/api/publish-queue").json()["items"][0]
+    assert got["state"] == "uploaded" and got["youtube_url"] == "https://youtu.be/V"
+    assert len(rig.uploads()) == 1 and form_of(rig.uploads()[0])["video"] == "CLIPBYTES"
+    assert client.get("/api/publish-queue").json()["items"][1]["state"] == "pending"
+
+
+def test_end_to_end_through_the_telegram_callbacks(api, rig):
+    client, _ = api
+    client.post("/api/publish-queue/enqueue", json={"job_id": UUID, "source": drive()})
+    rig.routes[f"GET /api/status/{UUID}"] = httpx.Response(200, json={"result": {"clips": [
+        {**CLIP, "video_url": f"/videos/{UUID}/a.mp4"}]}})
+    rig.routes[f"GET /videos/{UUID}/a.mp4"] = httpx.Response(200, content=b"CLIPBYTES")
+    item = f"{UUID}:0"
+    def press(data):
+        async def go():
+            await rig.bot.handle_update({"update_id": 2, "callback_query": {
+                "id": "q", "from": {"id": CHAT}, "data": data,
+                "message": {"message_id": 9, "chat": {"id": CHAT}}}})
+            await rig.settle()
+        run(go())
+    press(f"qa:h:{item}")
+    confirm = [json.loads(c.content) for c in rig.calls if c.url.path.endswith("/sendMessage")][-1]
+    yes = next(b["callback_data"] for row in confirm["reply_markup"]["inline_keyboard"]
+               for b in row if b["callback_data"].startswith("qy:"))
+    press(yes)
+    shown = client.get("/api/publish-queue").json()["items"][0]
+    assert shown["state"] == "scheduled" and shown["publish_at"] == (rig.clock[0] + timedelta(hours=1)).isoformat()
+    rig.clock[0] += timedelta(hours=1, seconds=5)
+    async def fire():
+        await rig.bot.run_due()
+        await rig.settle()
+    run(fire())
+    got = client.get("/api/publish-queue").json()["items"][0]
+    assert got["state"] == "uploaded" and got["youtube_url"] == "https://youtu.be/V"
+    assert len(rig.uploads()) == 1

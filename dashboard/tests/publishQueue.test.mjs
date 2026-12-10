@@ -11,8 +11,8 @@ const item = (over = {}) => ({
 
 test('state machine table', () => {
   assert.deepEqual(allowedActions('pending'), ['schedule', 'upload_now', 'skip']);
-  assert.deepEqual(allowedActions('scheduled'), ['upload_now', 'skip', 'unschedule']);
-  assert.deepEqual(allowedActions('failed'), ['retry', 'skip']);
+  assert.deepEqual(allowedActions('scheduled'), ['schedule', 'upload_now', 'skip', 'unschedule']);
+  assert.deepEqual(allowedActions('failed'), ['retry', 'upload_now', 'skip']);
   for (const s of ['uploading', 'uploaded', 'skipped', 'bogus']) assert.deepEqual(allowedActions(s), []);
   assert.ok(canEdit('pending') && canEdit('scheduled') && canEdit('failed'));
   assert.ok(!canEdit('uploading') && !canEdit('uploaded') && !canEdit('skipped'));

@@ -54,7 +54,7 @@ reads or prints it.
 | `DRIVE_MAX_ATTEMPTS` | `3` | failed attempts before a file is quarantined |
 | `DRIVE_API_BASE` | `http://127.0.0.1:$PORT` | the SilentShorts API |
 | `DRIVE_API_OUTPUT_DIR` | `output` | the API's output folder, where finished jobs write `<job id>/`; a relative value is resolved from the watcher's working directory |
-| `DRIVE_STATE_DIR` | `.drive_inbox` | ledger and staging files |
+| `DRIVE_STATE_DIR` | `.drive_inbox` | ledger and staging files; a relative value is resolved from the working directory, so moving `WorkingDirectory=` moves the ledger (use an absolute path to keep it) |
 | `DRIVE_LAYOUT` | unset | layouts sent with every job (else the saved default) |
 | `DRIVE_TARGET_CLIPS` | unset | clip count sent with every job |
 | `RCLONE_BIN` | `rclone` | path to the rclone binary |

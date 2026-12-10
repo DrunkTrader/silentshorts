@@ -4,12 +4,14 @@
 export const PRIVACIES = ['private', 'unlisted', 'public'];
 export const POLL_MS = 15000;
 
+// Mirrors TRANSITIONS in silentshorts/integrations/publish_queue.py (operator
+// actions only); tests/test_publish_queue_dashboard.py keeps the two equal.
 const ALLOWED = {
   pending: ['schedule', 'upload_now', 'skip'],
-  scheduled: ['upload_now', 'skip', 'unschedule'],
+  scheduled: ['schedule', 'upload_now', 'skip', 'unschedule'],
   uploading: [],
   uploaded: [],
-  failed: ['retry', 'skip'],
+  failed: ['retry', 'upload_now', 'skip'],
   skipped: [],
 };
 const EDITABLE = ['pending', 'scheduled', 'failed'];
