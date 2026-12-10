@@ -79,12 +79,12 @@ def test_queue_is_paginated(rig):
     assert "Page 2 of 2" in text and len([b for b in buttons if b.startswith("qd:")]) == 2 and "ql:0" in buttons
 
 
-def test_empty_queue_and_bot_off(rig):
+def test_empty_queue_and_the_panel_without_a_registered_bot(rig):
     say(rig, "/queue")
     assert rig.sent_text()[-1] == "The publish queue is empty."
     pq.unregister(rig.bot)
-    say(rig, "/queue")
-    assert "not available" in rig.sent_text()[-1]
+    say(rig, "/visibility")
+    assert "Default visibility: private" in rig.sent_text()[-1]
 
 
 def test_item_detail_buttons_follow_the_transition_table(rig):
@@ -249,3 +249,17 @@ def test_unknown_item_and_help(rig):
     assert toast(rig) == "unknown queue item"
     say(rig, "/help")
     assert "/queue" in rig.sent_text()[-1] and "/visibility" in rig.sent_text()[-1]
+
+
+def test_a_title_typed_in_telegram_is_cleaned_like_the_dashboards(rig):
+    seed(rig)
+    press(rig, f"t:{key()}")
+    say(rig, "  <b>New</b>   title ")
+    assert pq.get_item(key())["title"] == "bNew/b title"
+    press(rig, f"t:{key()}")
+    say(rig, "<>")
+    assert pq.get_item(key())["title"] == "bNew/b title" and "Title unchanged" in rig.sent_text()[-1]
+    rig.bot.data["clips"][key()]["state"] = "uploaded"
+    press(rig, f"t:{key()}")
+    say(rig, "late")
+    assert pq.get_item(key())["title"] == "bNew/b title"

@@ -302,45 +302,47 @@ def running() -> bool:
     return _bot is not None
 
 
-def _need_bot():
-    if _bot is None:
+def _need_bot(bot=None):
+    """``bot`` when the caller is the bot itself, else the registered one."""
+    bot = bot or _bot
+    if bot is None:
         raise BotOff("bot not running")
-    return _bot
+    return bot
 
 
-def settings() -> dict:
-    bot = _need_bot()
+def settings(bot=None) -> dict:
+    bot = _need_bot(bot)
     queue = bot.data["queue"]
     return {"default_privacy": default_privacy(queue), "daily_cap": daily_cap(),
             "uploads_today": uploads_today(queue, bot.now()),
             "forced_private_seen": bool(queue.get("forced_private_seen"))}
 
 
-def view() -> dict:
-    bot = _need_bot()
+def view(bot=None) -> dict:
+    bot = _need_bot(bot)
     queue = bot.data["queue"]
     items = [Item.of(k, r, queue, bot.job_priv(k)).json() for k, r in bot.data["clips"].items()]
     drive = {"enabled": bool(_drive) or os.environ.get("DRIVE_ENABLED", "").lower() in ("1", "true", "yes"),
              "state": _drive.get("state", "idle"), "current": _drive.get("current"),
              "last_sync": _drive.get("last_sync"), "error": _drive.get("error")}
-    return {"items": items, "settings": settings(), "drive": drive}
+    return {"items": items, "settings": settings(bot), "drive": drive}
 
 
-def get_item(key: str) -> dict:
-    bot = _need_bot()
+def get_item(key: str, bot=None) -> dict:
+    bot = _need_bot(bot)
     rec = bot.data["clips"].get(key)
     if rec is None:
         raise NotFound("unknown queue item")
     return Item.of(key, rec, bot.data["queue"], bot.job_priv(key)).json()
 
 
-def set_settings(body) -> dict:
-    bot = _need_bot()
+def set_settings(body, bot=None) -> dict:
+    bot = _need_bot(bot)
     if not isinstance(body, dict) or "default_privacy" not in body:
         raise BadValue("default_privacy is required")
     bot.data["queue"]["default_privacy"] = parse_default_privacy(body["default_privacy"])
     bot._save()
-    return settings()
+    return settings(bot)
 
 
 def drive_status(body) -> dict:
@@ -414,8 +416,8 @@ def _existing_time(rec: dict) -> Optional[datetime]:
         return None
 
 
-async def patch(key: str, body) -> dict:
-    bot = _need_bot()
+async def patch(key: str, body, bot=None) -> dict:
+    bot = _need_bot(bot)
     rec = bot.data["clips"].get(key)
     if rec is None:
         raise NotFound("unknown queue item")
@@ -450,4 +452,4 @@ async def patch(key: str, body) -> dict:
     rec.update(edits)
     bot._save()
     await bot.after_change(key, protect_until=when if protect else None, release=release)
-    return get_item(key)
+    return get_item(key, bot)

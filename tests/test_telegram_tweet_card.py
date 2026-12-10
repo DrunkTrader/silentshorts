@@ -54,12 +54,15 @@ def test_every_new_field_reaches_the_job_payload(rig):
     say(rig, "red")
     press(rig, "tw:bc")
     say(rig, "#1da1f2")
+    press(rig, "tw:hr")
+    say(rig, "70%")
     press(rig, "tf:fhl:1")
     press(rig, "tw:fcp")
     say(rig, "DejaVu Sans")
     press(rig, "go")
     assert card_sent(rig) == {
-        "headline": {"highlight": "marker", "highlight_color": "#FF3B30", "font": {"family": "Figtree"}},
+        "headline": {"highlight": "marker", "highlight_ratio": 0.7, "highlight_color": "#FF3B30",
+                     "font": {"family": "Figtree"}},
         "stats": {"enabled": False}, "profile": {"show_menu_dots": False, "badge_color": "#1DA1F2"},
         "captions": {"font": {"family": "DejaVu Sans"}}}
     cfg.validate_untrusted(card_sent(rig))
@@ -99,7 +102,7 @@ def test_text_fields_keep_the_other_fields_of_their_section():
     assert tb.tc_line({"tc": tc}) == "Tweet card: headline, highlight, footer, stats, stats row, fonts changed"
 
 
-@pytest.mark.parametrize("field,text", [("hc", "not a colour"), ("bc", "#12"), ("fhl", "/etc/passwd"),
+@pytest.mark.parametrize("field,text", [("hr", "101"), ("hr", "lots"), ("hc", "not a colour"), ("bc", "#12"), ("fhl", "/etc/passwd"),
                                         ("fcp", "my.ttf"), ("fpf", "x" * 61)])
 def test_bad_colours_and_fonts_are_refused(field, text):
     with pytest.raises(ValueError):
@@ -110,6 +113,8 @@ def test_colour_and_font_words():
     assert tb.tc_apply({}, "hc", "Yellow") == {"headline": {"highlight_color": "#FFD400"}}
     assert tb.tc_apply({}, "bc", "1d9bf0") == {"profile": {"badge_color": "#1D9BF0"}}
     assert tb.tc_apply({"profile": {"badge_color": "#FFFFFF"}}, "bc", "default") == {}
+    assert tb.tc_apply({}, "hr", "25") == {"headline": {"highlight_ratio": 0.25}}
+    assert tb.tc_apply({"headline": {"highlight_ratio": 0.2}}, "hr", "default") == {}
     assert tb.tc_apply({}, "fft", "Georgia") == {"footer": {"font": {"family": "Georgia"}}}
 
 

@@ -328,7 +328,7 @@ def clean_settings(s) -> dict:
 
 
 AVATAR_MAX = 5_000_000   # tweet_card.AVATAR_UPLOAD_MAX_BYTES; the API still has the last word
-TC_KEYS = {"headline": ("text", "highlight", "highlight_color", "font"),
+TC_KEYS = {"headline": ("text", "highlight", "highlight_ratio", "highlight_color", "font"),
            "footer": ("enabled", "text", "font"), "date": ("enabled", "text", "font"),
            "stats": ("enabled", "retweets", "quote_tweets", "likes", "font"),
            "profile": ("name", "handle", "show_badge", "avatar", "badge_color", "show_menu_dots", "font"),
@@ -351,6 +351,8 @@ TC_PROMPTS = {
     "hd": "Send the handle, e.g. @yourchannel (the @ is added if missing), or default.",
     "av": "Send a photo or an image file for the avatar (up to 5 MB), or send default.",
     "hc": "Send the highlight colour as #RRGGBB or a name (" + ", ".join(TC_COLORS) + "), or default.",
+    "hr": "Send how much of the headline to highlight, as a percentage from 0 to 100 (50 is the "
+          "default look), or default. It applies when Highlight is auto.",
     "bc": "Send the badge colour as #RRGGBB or a name (" + ", ".join(TC_COLORS) + "), or default.",
     **{code: f"Send the font family for {label.lower()}: a bundled one ({', '.join(card_fonts.FAMILIES)}) "
              "or a family installed on the server (up to 60 characters). Font files cannot be sent here. "
@@ -388,6 +390,7 @@ def _tc_part(tc, sec) -> dict:
 def tc_names(tc) -> list:
     p, h, st = tc.get("profile") or {}, tc.get("headline") or {}, tc.get("stats") or {}
     names = [n for k, n in (("text", "headline"), ("highlight", "highlight"),
+                            ("highlight_ratio", "highlight share"),
                             ("highlight_color", "highlight colour")) if k in h]
     names += [sec for sec in ("footer", "date") if _tc_part(tc, sec)]
     if set(st) & {"retweets", "quote_tweets", "likes"}:
@@ -467,6 +470,16 @@ def tc_apply(tc, field, text) -> dict:
             _tc_put(new, "profile", handle=handle)
     elif field == "av":
         _tc_drop(new, "profile", "avatar")
+    elif field == "hr":
+        _tc_drop(new, "headline", "highlight_ratio")
+        if word != "default":
+            try:
+                pct = float(word.rstrip("%"))
+            except ValueError:
+                pct = -1
+            if not 0 <= pct <= 100:
+                raise ValueError("Send a percentage from 0 to 100, like 50, or default.")
+            _tc_put(new, "headline", highlight_ratio=round(pct / 100, 2))
     elif field in ("hc", "bc"):
         sec, key = ("headline", "highlight_color") if field == "hc" else ("profile", "badge_color")
         _tc_drop(new, sec, key)
@@ -697,6 +710,7 @@ class IntakeBot:
         self.data = {k: {} for k in STATE_KEYS}
         self.ignored = 0
         self._tasks: set = set()
+        self.keep_failed: set = set()   # clips whose last cleanup protection could not be set
         self._load()
 
     # --- plumbing -------------------------------------------------------
@@ -949,6 +963,8 @@ class IntakeBot:
         flag = lambda v: {None: "default", True: "on", False: "off"}[v]
         return [[_btn(f"Highlight: {h.get('highlight', 'default')}", "tc:hm"),
                  _btn(f"Highlight colour: {h.get('highlight_color', 'default')}", "tw:hc")],
+                [_btn("Highlight share: " + (f"{round(h['highlight_ratio'] * 100)}%" if "highlight_ratio" in h
+                                             else "default"), "tw:hr")],
                 [_btn(f"Stats row: {flag(st.get('enabled'))}", "tc:so"),
                  _btn(f"Menu dots: {flag(p.get('show_menu_dots'))}", "tc:md")],
                 [_btn(f"Badge colour: {p.get('badge_color', 'default')}", "tw:bc")],
@@ -1870,20 +1886,12 @@ class IntakeBot:
                 await self._edit(c, chat_id, mid, f"Not scheduled: {err}")
                 return err
             try:
-                pq.next_state(pq.state_of(rec), "schedule")
-            except pq.BadTransition as e:
+                await pq.patch(key, {"action": "schedule", "publish_at": when.isoformat()}, self)
+            except pq.QueueError as e:
                 await self._edit(c, chat_id, mid, f"Not scheduled: {e}")
                 return str(e)
-            drive = (rec.get("source") or {}).get("drive_output_path")
-            rec.update(state="scheduled", at=when.isoformat(), keep=not drive)
-            rec.pop("late", None)
-            self._save()
-            await self._show_clip(c, key, rec)
-            # A day of slack past the run: the API deletes job files after 24 h; a
-            # Drive clip is fetched from Drive instead.
-            status = 200 if drive else await self._keep(c, key, rec, when)
-            warn = ("" if status == 200 else "\n⚠️ Could not protect the file from cleanup; "
-                                             "it may be deleted after 24 h.")
+            warn = ("\n⚠️ Could not protect the file from cleanup; it may be deleted after 24 h."
+                    if key in self.keep_failed else "")
             await self._edit(c, chat_id, mid,
                              f"🗓 Scheduled clip {rec['i'] + 1} for {self._local(when)}.{warn}")
             return "Scheduled."
@@ -2003,9 +2011,10 @@ class IntakeBot:
             return await self._say(c, chat_id, "No title set.")
         if rec.get("state") in ("uploading", "uploaded"):
             return await self._say(c, chat_id, "That clip is already uploaded; title unchanged.")
-        rec["title"] = title
-        self._save()
-        await self._show_clip(c, key, rec)
+        try:
+            await pq.patch(key, {"title": title}, self)
+        except pq.QueueError as e:
+            return await self._say(c, chat_id, f"Title unchanged: {e}")
         await self._say(c, chat_id, f"Title of clip {rec['i'] + 1} set.")
 
     async def _upload(self, key):
@@ -2175,10 +2184,12 @@ class IntakeBot:
         try:
             async with self.client_factory() as c:
                 await self._show_clip(c, key, rec)
+                self.keep_failed.discard(key)
                 if protect_until and not drive:
                     rec["keep"] = True
                     self._save()
-                    await self._keep(c, key, rec, protect_until)
+                    if await self._keep(c, key, rec, protect_until) != 200:
+                        self.keep_failed.add(key)
                 elif release:
                     await self._unkeep(c, key, rec)
         except Exception as e:
@@ -2497,7 +2508,7 @@ class IntakeBot:
         await self._edit(c, chat_id, mid, (note + "\n\n" if note else "") + text,
                          self.queue_keyboard(items, page) if items else None)
     def _queue_items(self):
-        view = pq.view()
+        view = pq.view(self)
         return qp.ordered(view["items"]), view["settings"]
     async def _queue_item(self, c, chat_id, mid, key, note=None):
         items, _ = self._queue_items()
@@ -2507,33 +2518,27 @@ class IntakeBot:
         text = qp.detail_text(items[at], self._local) + (f"\n\n{note}" if note else "")
         await self._edit(c, chat_id, mid, text, self.queue_item_keyboard(items[at], at // qp.PAGE))
     async def _queue_cmd(self, c, chat_id, rest):
-        if not pq.running():
-            return await self._say(c, chat_id, "The publish queue is not available right now.")
         items, settings = self._queue_items()
         await self._say(c, chat_id, qp.list_text(items, settings, 0, self._local),
                         self.queue_keyboard(items, 0) if items else None)
     async def _visibility_cmd(self, c, chat_id, rest):
-        if not pq.running():
-            return await self._say(c, chat_id, "The publish queue is not available right now.")
         word = rest.strip().lower()
         if word:
             try:
-                pq.set_settings({"default_privacy": word})
+                pq.set_settings({"default_privacy": word}, self)
             except pq.QueueError as e:
                 return await self._say(c, chat_id, f"{e}. Use /visibility private, unlisted or public.")
         await self._say(c, chat_id, *self._visibility_view())
     def _visibility_view(self):
-        current = pq.settings()["default_privacy"]
+        current = pq.settings(self)["default_privacy"]
         return (f"Default visibility: {current}\n{qp.DEFAULT_NOTE}",
                 [[_btn(("✓ " if p == current else "") + p, f"vd:{p}") for p in pq.PRIVACIES]])
     async def _queue_callback(self, c, chat_id, mid, head, arg):
-        if not pq.running():
-            return "The publish queue is not available right now."
         if head == "ql":
             return await self._queue_list(c, chat_id, mid, int(arg) if arg.isdigit() else 0)
         if head == "vd":
             try:
-                pq.set_settings({"default_privacy": arg})
+                pq.set_settings({"default_privacy": arg}, self)
             except pq.QueueError as e:
                 return str(e)
             await self._edit(c, chat_id, mid, *self._visibility_view())
@@ -2541,7 +2546,7 @@ class IntakeBot:
         if head in ("qs", "qi", "qo"):
             return await self._queue_schedule_all(c, chat_id, mid, head, arg)
         try:
-            item = pq.get_item(arg)
+            item = pq.get_item(arg, self)
         except pq.QueueError as e:
             return str(e)
         if head == "qd":
@@ -2557,13 +2562,13 @@ class IntakeBot:
                 "qk": "Skipped.", "qu": "Uploading…", "qr": "Back in the queue.",
                 "qe": "Schedule cancelled."}[head]
         try:
-            await pq.patch(arg, body)
+            await pq.patch(arg, body, self)
         except pq.QueueError as e:
             toast = str(e)
             await self._queue_item(c, chat_id, mid, arg, note=toast)
             return toast
         await self._queue_item(c, chat_id, mid, arg)
-        return toast or f"Visibility: {pq.get_item(arg)['effective_privacy']}."
+        return toast or f"Visibility: {pq.get_item(arg, self)['effective_privacy']}."
     async def _queue_schedule_all(self, c, chat_id, mid, head, arg):
         items, _ = self._queue_items()
         waiting = [i for i in items if i["state"] == "pending"]
@@ -2590,7 +2595,7 @@ class IntakeBot:
         done, why = 0, None
         for item, when in zip(waiting, qp.slots(start, int(hours), len(waiting))):
             try:
-                await pq.patch(item["id"], {"action": "schedule", "publish_at": when.isoformat()})
+                await pq.patch(item["id"], {"action": "schedule", "publish_at": when.isoformat()}, self)
             except pq.QueueError as e:
                 why = str(e)
                 break
