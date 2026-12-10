@@ -115,7 +115,7 @@ def test_resumable_sequence(token):
     assert put.method == "PUT" and str(put.url) == SESSION
     assert put.content == MP4 and put.headers["content-range"] == f"bytes 0-{len(MP4) - 1}/{len(MP4)}"
     assert res == {"video_id": "VID123", "youtube_url": "https://youtu.be/VID123",
-                   "privacy": "unlisted", "forced_private": False}
+                   "privacy": "unlisted", "requested_privacy": "unlisted", "forced_private": False}
 
 
 def test_an_interrupted_upload_resumes_where_google_stopped(token):
@@ -139,6 +139,21 @@ def test_forced_private_is_flagged(token):
     assert run_upload(g, privacy="public")["forced_private"] is True
 
 
+def test_category_and_language_go_into_the_snippet(token):
+    g = Google()
+    run_upload(g, category="10", language="pt-BR")
+    snippet = json.loads(g.calls[1].content)["snippet"]
+    assert snippet["categoryId"] == "10"
+    assert snippet["defaultLanguage"] == snippet["defaultAudioLanguage"] == "pt-BR"
+def test_category_defaults_from_the_environment(token, monkeypatch):
+    monkeypatch.setenv("YOUTUBE_CATEGORY_ID", "24")
+    g = Google()
+    run_upload(g)
+    snippet = json.loads(g.calls[1].content)["snippet"]
+    assert snippet["categoryId"] == "24" and "defaultLanguage" not in snippet
+def test_a_bad_category_in_the_environment_falls_back(token, monkeypatch):
+    monkeypatch.setenv("YOUTUBE_CATEGORY_ID", "gaming")
+    assert yu.default_category() == "22"
 def _google_error(status, reason):
     return httpx.Response(status, json={"error": {"code": status, "message": "LONG GOOGLE TEXT",
                                                   "errors": [{"reason": reason, "message": "LONG GOOGLE TEXT"}]}})
@@ -227,7 +242,8 @@ def post(client, secret=SECRET, video=MP4, **fields):
 def test_right_secret_uploads(api, spooled):
     r = post(api)
     assert r.status_code == 200
-    assert r.json() == {"ok": True, "youtube_url": "https://youtu.be/VID123", "privacy": "unlisted"}
+    assert r.json() == {"ok": True, "youtube_url": "https://youtu.be/VID123", "privacy": "unlisted",
+                        "forced_private": False, "requested_privacy": "unlisted"}
     meta = json.loads(api.google.calls[1].content)
     assert meta["snippet"]["tags"] == ["one", "two"] and meta["snippet"]["title"] == "My clip"
     assert api.google.calls[2].content == MP4
@@ -241,6 +257,23 @@ def test_forced_private_note_reaches_the_bot(api):
     assert r.json()["youtube_url"].startswith("https://youtu.be/V (YouTube kept it private")
 
 
+def test_forced_private_is_structured_and_warned(api, caplog):
+    api.google.puts = [httpx.Response(200, json={"id": "V", "status": {"privacyStatus": "private"}})]
+    with caplog.at_level("WARNING", logger=yu.log.name):
+        body = post(api, privacy="public").json()
+    assert body["forced_private"] is True and body["requested_privacy"] == "public"
+    assert body["privacy"] == "private"
+    assert any(r.levelname == "WARNING" and "forced" in r.getMessage() for r in caplog.records)
+def test_category_and_language_fields_reach_google(api):
+    assert post(api, category="10", language="en").status_code == 200
+    snippet = json.loads(api.google.calls[1].content)["snippet"]
+    assert snippet["categoryId"] == "10" and snippet["defaultLanguage"] == "en"
+@pytest.mark.parametrize("fields, why", [({"category": "gaming"}, "category"),
+                                         ({"language": "english please"}, "language")])
+def test_bad_category_or_language_is_refused(api, fields, why):
+    r = post(api, **fields)
+    assert r.status_code == 400 and why in r.json()["error"]
+    assert api.google.calls == []
 @pytest.mark.parametrize("secret", [None, "", "wrong", SECRET + "x", SECRET[:-1]])
 def test_wrong_or_missing_secret(api, secret):
     r = post(api, secret=secret)
