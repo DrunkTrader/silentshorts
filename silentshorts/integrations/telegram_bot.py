@@ -11,6 +11,7 @@ import copy
 import json
 import logging
 import os
+import importlib
 import random
 import re
 import tempfile
@@ -20,7 +21,10 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from silentshorts.integrations import publish_queue as pq
+from silentshorts.integrations import queue_panel as qp
 from silentshorts.layouts import tweet_card_config as card_cfg
+from silentshorts.layouts import tweet_card_fonts as card_fonts
 from silentshorts.pipeline import jsonfile
 from silentshorts.render.hooks import HOOK_STYLES
 from silentshorts.render.subtitles import CAPTION_PRESETS
@@ -32,9 +36,10 @@ log = logging.getLogger("telegram_bot")
 TG = "https://api.telegram.org"
 FILE_LIMIT = 20 * 1024 * 1024    # Bot API: getFile downloads
 SEND_LIMIT = 50 * 1024 * 1024    # Bot API: uploads
+UPLOAD_LIMIT = 100 * 1024 * 1024  # the YouTube receiver refuses more
 PLATFORMS = ("tiktok", "instagram", "youtube")
 # State file sections besides offset/jobs (docs/telegram-bot.md has the shape).
-STATE_KEYS = ("panels", "presets", "default_preset", "awaiting", "job_settings", "clips")
+STATE_KEYS = ("panels", "presets", "default_preset", "awaiting", "job_settings", "clips", "queue")
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.I)
 
 HELP = (
@@ -42,8 +47,9 @@ HELP = (
     "to queue it, and I send the clips back here.\n"
     "You can also send a video file up to 20 MB; for bigger videos send a link.\n\n"
     "Tweet Card layout: the panel gets a Tweet card details button (headline, footer, date, stats, "
-    "name, handle, badge, avatar). All of it is optional; Start or Skip uses your saved card and "
-    "random stats.\n\n"
+    "name, handle, badge, avatar) with Style (highlight mode and colour, stats row, badge colour, menu "
+    "dots) and Fonts (one per part) sub-menus, the same fields as the dashboard. All of it is optional; "
+    "Start or Skip uses your saved card and random stats.\n\n"
     "Timestamps (panel button): Part of video, where the AI picks clips only inside start-end, or "
     "Exact clips, one clip per range and no AI picking. Write 1:05-1:40, 65-100, 1m5s-1m40s, "
     "from 2:10 or to 7:40; several ranges with commas or new lines. Put them after the link to "
@@ -65,6 +71,9 @@ HELP = (
     "🗓 Schedule upload (under each clip) - send it to YouTube later; times are in "
     "TELEGRAM_TIMEZONE\n"
     "/scheduled - list scheduled YouTube uploads (each with ❌ cancel) and Upload-Post posts\n"
+    "/queue - the publish queue shared with the dashboard (Drive and Telegram clips): set a time, "
+    "visibility, approve, skip, upload now, retry, and Schedule all pending\n"
+    "/visibility [private|unlisted|public] - show or set the default visibility of queued videos\n"
     "/cancel <id> - cancel a scheduled post (to cancel a job, use /jobs or its 🛑 button)\n"
     "/help - this text"
 )
@@ -106,6 +115,8 @@ MAX_RANGES = 10      # app.CLIP_RANGES_MAX
 MAX_TIME = 172800
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")   # a library item id
 _JOB_RE = re.compile(r"^[A-Za-z0-9-]{1,48}$")
+QUEUE_ACTIONS = {"qk": "skip", "qu": "upload_now", "qr": "retry", "qe": "unschedule"}
+QUEUE_HEADS = frozenset({"ql", "qd", "qv", "qw", "qm", "qs", "qi", "qo", "vd", *QUEUE_ACTIONS})
 MAX_AHEAD = timedelta(days=60)      # scheduled uploads: furthest ahead
 LATE_AFTER = timedelta(minutes=2)   # a due upload started later than this says it ran late
 TICK_SECONDS = 30                   # scheduler check interval
@@ -317,9 +328,18 @@ def clean_settings(s) -> dict:
 
 
 AVATAR_MAX = 5_000_000   # tweet_card.AVATAR_UPLOAD_MAX_BYTES; the API still has the last word
-TC_KEYS = {"headline": ("text",), "footer": ("enabled", "text"), "date": ("enabled", "text"),
-           "stats": ("retweets", "quote_tweets", "likes"),
-           "profile": ("name", "handle", "show_badge", "avatar")}
+TC_KEYS = {"headline": ("text", "highlight", "highlight_ratio", "highlight_color", "font"),
+           "footer": ("enabled", "text", "font"), "date": ("enabled", "text", "font"),
+           "stats": ("enabled", "retweets", "quote_tweets", "likes", "font"),
+           "profile": ("name", "handle", "show_badge", "avatar", "badge_color", "show_menu_dots", "font"),
+           "captions": ("font",)}
+HIGHLIGHTS = ("auto", "marker", "none")
+TC_COLORS = {"yellow": "#FFD400", "red": "#FF3B30", "orange": "#FF9500", "green": "#34C759",
+             "blue": "#1D9BF0", "pink": "#FF2D87", "white": "#FFFFFF"}
+# Font picker: callback code -> (config section, label); the families come from tweet_card_fonts.
+TC_FONTS = {"fpf": ("profile", "Name and handle"), "fhl": ("headline", "Headline"),
+            "fst": ("stats", "Stats"), "fdt": ("date", "Date line"),
+            "fft": ("footer", "Footer"), "fcp": ("captions", "Captions")}
 TC_PROMPTS = {
     "hl": "Send the headline. Wrap words in **double stars** to colour that part yellow. "
           "Send auto for the clip's own headline (up to 200 characters).",
@@ -330,6 +350,20 @@ TC_PROMPTS = {
     "nm": "Send the display name (1 to 60 characters), or default.",
     "hd": "Send the handle, e.g. @yourchannel (the @ is added if missing), or default.",
     "av": "Send a photo or an image file for the avatar (up to 5 MB), or send default.",
+    "hc": "Send the highlight colour as #RRGGBB or a name (" + ", ".join(TC_COLORS) + "), or default.",
+    "hr": "Send how much of the headline to highlight, as a percentage from 0 to 100 (50 is the "
+          "default look), or default. It applies when Highlight is auto.",
+    "bc": "Send the badge colour as #RRGGBB or a name (" + ", ".join(TC_COLORS) + "), or default.",
+    **{code: f"Send the font family for {label.lower()}: a bundled one ({', '.join(card_fonts.FAMILIES)}) "
+             "or a family installed on the server (up to 60 characters). Font files cannot be sent here. "
+             "Send default for the standard font."
+       for code, (_, label) in TC_FONTS.items()},
+}
+TC_CYCLES = {   # tc:<code> button -> (section, key, values in the order the button steps through)
+    "vb": ("profile", "show_badge", (None, True, False)),
+    "hm": ("headline", "highlight", (None, *HIGHLIGHTS[1:], HIGHLIGHTS[0])),
+    "so": ("stats", "enabled", (None, False, True)),
+    "md": ("profile", "show_menu_dots", (None, False, True)),
 }
 _HANDLE_RE = re.compile(r"^@\w{1,39}$")
 def clean_tc(raw) -> dict:
@@ -346,17 +380,29 @@ def clean_tc(raw) -> dict:
             except card_cfg.ConfigError:
                 continue
             value = part[k]
-            if sec == "stats" and (not isinstance(value, str) or parse_stat(value) is None):
+            if sec == "stats" and k in ("retweets", "quote_tweets", "likes") and (
+                    not isinstance(value, str) or parse_stat(value) is None):
                 continue
             out.setdefault(sec, {})[k] = value
     return out
+def _tc_part(tc, sec) -> dict:
+    return {k: v for k, v in (tc.get(sec) or {}).items() if k != "font"}
 def tc_names(tc) -> list:
-    p, names = tc.get("profile") or {}, []
-    if "text" in (tc.get("headline") or {}):
-        names.append("headline")
-    names += [sec for sec in ("footer", "date", "stats") if tc.get(sec)]
-    return names + [n for k, n in (("name", "name"), ("handle", "handle"), ("show_badge", "badge"),
-                                   ("avatar", "avatar")) if k in p]
+    p, h, st = tc.get("profile") or {}, tc.get("headline") or {}, tc.get("stats") or {}
+    names = [n for k, n in (("text", "headline"), ("highlight", "highlight"),
+                            ("highlight_ratio", "highlight share"),
+                            ("highlight_color", "highlight colour")) if k in h]
+    names += [sec for sec in ("footer", "date") if _tc_part(tc, sec)]
+    if set(st) & {"retweets", "quote_tweets", "likes"}:
+        names.append("stats")
+    if "enabled" in st:
+        names.append("stats row")
+    names += [n for k, n in (("name", "name"), ("handle", "handle"), ("show_badge", "badge"),
+                             ("badge_color", "badge colour"), ("show_menu_dots", "menu dots"),
+                             ("avatar", "avatar")) if k in p]
+    if any("font" in (tc.get(sec) or {}) for sec, _ in TC_FONTS.values()):
+        names.append("fonts")
+    return names
 def tc_line(s) -> str:
     names = tc_names(s["tc"])
     return "Tweet card: " + (", ".join(names) + " changed" if names else "defaults")
@@ -379,13 +425,13 @@ def tc_apply(tc, field, text) -> dict:
     new, text = copy.deepcopy(tc), " ".join(str(text).split())
     word = text.lower()
     if field == "hl":
-        _tc_drop(new, "headline")
+        _tc_drop(new, "headline", "text")
         if word not in ("auto", "default"):
             if len(text) > 200:
                 raise ValueError("That headline is over 200 characters.")
             _tc_put(new, "headline", text=text)
     elif field == "ft":
-        _tc_drop(new, "footer")
+        _tc_drop(new, "footer", "enabled", "text")
         if word == "off":
             _tc_put(new, "footer", enabled=False)
         elif word != "default":
@@ -393,7 +439,7 @@ def tc_apply(tc, field, text) -> dict:
                 raise ValueError("That footer is over 80 characters.")
             _tc_put(new, "footer", text=text)
     elif field == "dt":
-        _tc_drop(new, "date")
+        _tc_drop(new, "date", "enabled", "text")
         if word == "off":
             _tc_put(new, "date", enabled=False)
         elif word != "default":
@@ -401,7 +447,7 @@ def tc_apply(tc, field, text) -> dict:
                 raise ValueError("That date line is over 80 characters.")
             _tc_put(new, "date", enabled=True, text="auto" if word == "auto" else text)
     elif field == "st":
-        _tc_drop(new, "stats")
+        _tc_drop(new, "stats", "retweets", "quote_tweets", "likes")
         if word not in ("random", "default"):
             vals = [parse_stat(v) for v in re.split(r"[\s/|;]+", text) if v]
             if len(vals) != 3 or None in vals:
@@ -424,6 +470,31 @@ def tc_apply(tc, field, text) -> dict:
             _tc_put(new, "profile", handle=handle)
     elif field == "av":
         _tc_drop(new, "profile", "avatar")
+    elif field == "hr":
+        _tc_drop(new, "headline", "highlight_ratio")
+        if word != "default":
+            try:
+                pct = float(word.rstrip("%"))
+            except ValueError:
+                pct = -1
+            if not 0 <= pct <= 100:
+                raise ValueError("Send a percentage from 0 to 100, like 50, or default.")
+            _tc_put(new, "headline", highlight_ratio=round(pct / 100, 2))
+    elif field in ("hc", "bc"):
+        sec, key = ("headline", "highlight_color") if field == "hc" else ("profile", "badge_color")
+        _tc_drop(new, sec, key)
+        if word != "default":
+            color = TC_COLORS.get(word) or "#" + text.lstrip("#").upper()
+            if not re.fullmatch(r"#[0-9A-F]{6}", color):
+                raise ValueError("A colour is #RRGGBB, like #FFD400, or one of: " + ", ".join(TC_COLORS) + ".")
+            _tc_put(new, sec, **{key: color})
+    elif field in TC_FONTS:
+        sec = TC_FONTS[field][0]
+        _tc_drop(new, sec, "font")
+        if word != "default":
+            if len(text) > 60 or "/" in text or "\\" in text or text.lower().endswith(card_cfg.FONT_EXTENSIONS):
+                raise ValueError("Send a font family name (up to 60 characters). Font files cannot be set here.")
+            _tc_put(new, sec, font={"family": text})
     try:
         card_cfg.validate_untrusted(new)
     except card_cfg.ConfigError as e:
@@ -639,6 +710,7 @@ class IntakeBot:
         self.data = {k: {} for k in STATE_KEYS}
         self.ignored = 0
         self._tasks: set = set()
+        self.keep_failed: set = set()   # clips whose last cleanup protection could not be set
         self._load()
 
     # --- plumbing -------------------------------------------------------
@@ -664,7 +736,7 @@ class IntakeBot:
             os.makedirs(os.path.dirname(os.path.abspath(self.state_path)), exist_ok=True)
             for key, cap in (("job_settings", 200), ("clips", 500)):
                 for old in list(self.data[key])[:-cap]:
-                    if self.data[key][old].get("state") != "scheduled":   # never drop a pending upload
+                    if self.data[key][old].get("state") not in ("scheduled", "pending", "uploading"):   # never drop a pending upload
                         del self.data[key][old]
             jsonfile.write_json_atomic(self.state_path,
                                        {"offset": self.offset, "jobs": self.jobs, **self.data})
@@ -799,7 +871,8 @@ class IntakeBot:
                   "/preset_delete": self._preset_delete,
                   "/preset_default": self._preset_default,
                   "/library": self._library, "/jobs": self._jobs,
-                  "/clips": self._clips}.get(name)
+                  "/clips": self._clips, "/queue": self._queue_cmd,
+                  "/visibility": self._visibility_cmd}.get(name)
             if fn:
                 return await fn(c, chat_id, rest)
             return await self._say(c, chat_id, self._help())
@@ -863,25 +936,54 @@ class IntakeBot:
         tc = s["tc"]
         p = tc.get("profile") or {}
         def mode(sec):
-            part = tc.get(sec) or {}
+            part = _tc_part(tc, sec)
             if not part:
                 return "default"
             if part.get("enabled") is False:
                 return "off"
             return "auto" if part.get("text") == "auto" else "custom"
         badge = {None: "default", True: "on", False: "off"}[p.get("show_badge")]
+        counts = set(tc.get("stats") or {}) & {"retweets", "quote_tweets", "likes"}
         rows = [[_btn(f"Headline: {'custom' if 'text' in (tc.get('headline') or {}) else 'auto'}", "tw:hl"),
                  _btn(f"Footer: {mode('footer')}", "tw:ft")],
                 [_btn(f"Date: {mode('date')}", "tw:dt"),
-                 _btn(f"Stats: {'custom' if tc.get('stats') else 'random'}", "tw:st")],
+                 _btn(f"Stats: {'custom' if counts else 'random'}", "tw:st")],
                 [_btn(f"Name: {p.get('name', 'default')}"[:40], "tw:nm"),
                  _btn(f"Handle: {p.get('handle', 'default')}"[:40], "tw:hd")],
                 [_btn(f"Verified badge: {badge}", "tc:vb"),
-                 _btn(f"Avatar: {'set' if p.get('avatar') else 'default'}", "tw:av")]]
+                 _btn(f"Avatar: {'set' if p.get('avatar') else 'default'}", "tw:av")],
+                [_btn("🎨 Style", "m:tcs"), _btn("🔤 Fonts", "m:tcf")]]
         if tc:
             rows.append([_btn("↩️ Reset to defaults", "tc:reset"), _btn("⭐ Save as my default", "tc:save")])
         return rows + [[_btn("▶️ Start", "go"), _btn("⏭ Skip, use defaults", "tk")], [_btn("« Back", "m:")]]
-
+    @staticmethod
+    def tc_style_keyboard(s):
+        tc = s["tc"]
+        p, h, st = tc.get("profile") or {}, tc.get("headline") or {}, tc.get("stats") or {}
+        flag = lambda v: {None: "default", True: "on", False: "off"}[v]
+        return [[_btn(f"Highlight: {h.get('highlight', 'default')}", "tc:hm"),
+                 _btn(f"Highlight colour: {h.get('highlight_color', 'default')}", "tw:hc")],
+                [_btn("Highlight share: " + (f"{round(h['highlight_ratio'] * 100)}%" if "highlight_ratio" in h
+                                             else "default"), "tw:hr")],
+                [_btn(f"Stats row: {flag(st.get('enabled'))}", "tc:so"),
+                 _btn(f"Menu dots: {flag(p.get('show_menu_dots'))}", "tc:md")],
+                [_btn(f"Badge colour: {p.get('badge_color', 'default')}", "tw:bc")],
+                [_btn("« Back", "m:tc")]]
+    @staticmethod
+    def tc_fonts_keyboard(s):
+        rows = [_btn(f"{label}: {((s['tc'].get(sec) or {}).get('font') or {}).get('family', 'default')}"[:40],
+                     f"tf:{code}") for code, (sec, label) in TC_FONTS.items()]
+        return _rows(rows, 2) + [[_btn("« Back", "m:tc")]]
+    @staticmethod
+    def tc_font_keyboard(s, code):
+        sec = TC_FONTS[code][0]
+        now = ((s["tc"].get(sec) or {}).get("font") or {}).get("family")
+        rows = [[_btn(("✓ " if now is None else "") + f"Default ({card_fonts.default_family(sec)})", f"tf:{code}:d")]]
+        rows += [[_btn(("✓ " if now == fam else "") + fam, f"tf:{code}:{n}")]
+                 for n, fam in enumerate(card_fonts.FAMILIES)]
+        if now is not None and now not in card_fonts.FAMILIES:
+            rows.append([_btn(f"✓ {now}"[:40], f"tf:{code}:x")])
+        return rows + [[_btn("⌨️ Type a family name", f"tw:{code}")], [_btn("« Back", "m:tcf")]]
     @staticmethod
     def option_keyboard(s, key):
         opts = {**OPTIONS, **SPLIT_OPTIONS}
@@ -990,6 +1092,8 @@ class IntakeBot:
     async def _on_callback(self, c, chat_id, mid, data):
         """Returns the toast text for answerCallbackQuery (or None)."""
         head, _, arg = data.partition(":")
+        if head in QUEUE_HEADS:
+            return await self._queue_callback(c, chat_id, mid, head, arg)
         if head in ("u", "k", "t", "q", "qa", "qt", "qb", "qy", "qn", "qc", "qx"):
             return await self._clip_action(c, chat_id, mid, head, arg)
         if head == "ow":
@@ -1009,6 +1113,7 @@ class IntakeBot:
                 kb = self.option_keyboard(s, arg)
             else:
                 kb = {"spl": lambda: self.split_keyboard(s), "tc": lambda: self.tc_keyboard(s),
+                      "tcs": lambda: self.tc_style_keyboard(s), "tcf": lambda: self.tc_fonts_keyboard(s),
                       "ts": lambda: self.ts_keyboard(s), "src": self.source_keyboard}.get(arg, lambda: self.panel_keyboard(s))()
             await self._keys(c, chat_id, mid, kb)
         elif head == "s":
@@ -1077,6 +1182,8 @@ class IntakeBot:
             await self._say(c, chat_id, TC_PROMPTS[arg])
         elif head == "tc":
             return await self._tc_action(c, chat_id, mid, panel, arg)
+        elif head == "tf":
+            return await self._tc_font(c, chat_id, mid, panel, arg)
         elif head == "ts":
             if arg != "c":
                 return None
@@ -1130,11 +1237,15 @@ class IntakeBot:
 
     async def _tc_action(self, c, chat_id, mid, panel, arg):
         s = panel["s"]
-        if arg == "vb":
-            nxt = {None: True, True: False, False: None}[(s["tc"].get("profile") or {}).get("show_badge")]
-            _tc_drop(s["tc"], "profile", "show_badge")
+        back = self.tc_keyboard(s)
+        if arg in TC_CYCLES:
+            sec, key, order = TC_CYCLES[arg]
+            cur = (s["tc"].get(sec) or {}).get(key)
+            nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else order[0]
+            _tc_drop(s["tc"], sec, key)
             if nxt is not None:
-                _tc_put(s["tc"], "profile", show_badge=nxt)
+                _tc_put(s["tc"], sec, **{key: nxt})
+            back = self.tc_style_keyboard(s) if arg != "vb" else back
         elif arg == "reset":
             s["tc"] = {}
         elif arg == "save":
@@ -1143,7 +1254,29 @@ class IntakeBot:
             return None
         panel.pop("note", None)
         self._save()
-        await self._redraw(c, chat_id, mid, panel, self.tc_keyboard(s))
+        await self._redraw(c, chat_id, mid, panel, back)
+        return None
+    async def _tc_font(self, c, chat_id, mid, panel, arg):
+        """tf:<code> opens a role's font picker, tf:<code>:<n|d> sets it."""
+        code, _, pick = arg.partition(":")
+        if code not in TC_FONTS:
+            return None
+        s, sec = panel["s"], TC_FONTS[code][0]
+        if pick:
+            if pick == "d":
+                family = None
+            elif pick.isdigit() and int(pick) < len(card_fonts.FAMILIES):
+                family = card_fonts.FAMILIES[int(pick)]
+            else:
+                return None
+            _tc_drop(s["tc"], sec, "font")
+            if family:
+                _tc_put(s["tc"], sec, font={"family": family})
+            panel.pop("note", None)
+            self._save()
+            await self._redraw(c, chat_id, mid, panel, self.tc_font_keyboard(s, code))
+            return "Font set." if family else "Default font."
+        await self._keys(c, chat_id, mid, self.tc_font_keyboard(s, code))
         return None
     async def _tc_save(self, c, tc):
         if not tc:
@@ -1638,6 +1771,9 @@ class IntakeBot:
         elif st == "uploaded":
             drive = f" (Drive: {rec['drive_link']})" if rec.get("drive_link") else ""
             out += f"\n✅ On YouTube: {rec.get('youtube_url') or '?'}{drive}"
+            if rec.get("forced_private"):
+                out += (f"\n🔒 YouTube kept it private although {rec.get('requested_privacy') or 'public'} "
+                        "was requested.")
         elif st == "skipped":
             out += "\n⏭ Skipped"
         elif st == "failed":
@@ -1658,13 +1794,19 @@ class IntakeBot:
         return [[_btn("✅ Upload to YouTube", f"u:{k}"), _btn("⏭ Skip", f"k:{k}")],
                 [_btn("✏️ Edit title", f"t:{k}"), _btn("🗓 Schedule upload", f"q:{k}")]]
 
-    def schedule_keyboard(self, key, now):
-        # callback_data "qa:<code>:<key>"; "today 20:00" only while it is still ahead.
-        return [[_btn(label, f"qa:{code}:{key}")] for code, (label, _, _) in QUICK.items()
-                if quick_time(code, now, self.tz) > now] + [
-            [_btn("⌨️ Type date/time", f"qt:{key}")], [_btn("« Back", f"qb:{key}")]]
+    def quick_choices(self, now, make):
+        """One button per quick time that is still ahead ("today 20:00" drops out
+        after 20:00); ``make(code)`` gives its callback_data."""
+        return [[_btn(label, make(code))] for code, (label, _, _) in QUICK.items()
+                if quick_time(code, now, self.tz) > now]
+    def schedule_keyboard(self, key, now, back=None):
+        # callback_data "qa:<code>:<key>"
+        return self.quick_choices(now, lambda code: f"qa:{code}:{key}") + [
+            [_btn("⌨️ Type date/time", f"qt:{key}")], [_btn("« Back", back or f"qb:{key}")]]
 
     async def _show_clip(self, c, key, rec):
+        if rec.get("msg") is None:   # a Drive clip has no Telegram message
+            return
         job_id = key.rsplit(":", 1)[0]
         markup = {"inline_keyboard": self.clip_keyboard(job_id, rec["i"], rec)}
         if rec.get("kind") == "caption":
@@ -1680,7 +1822,7 @@ class IntakeBot:
         # "qa" and "qy" carry "<choice or epoch>:<job id>:<index>", the others the key alone.
         extra, key = arg.partition(":")[::2] if head in ("qa", "qy") else ("", arg)
         rec = self.data["clips"].get(key)
-        if rec is None or rec.get("chat") != chat_id:
+        if rec is None or rec.get("chat") not in (None, chat_id):
             return "I do not know that clip any more."
         if rec.get("state") == "uploaded":
             return f"Already uploaded: {rec.get('youtube_url') or ''}".strip()
@@ -1689,7 +1831,10 @@ class IntakeBot:
         if head.startswith("q"):
             return await self._schedule_action(c, chat_id, mid, head, extra, key, rec)
         if head == "k":
-            rec["state"] = "skipped"
+            try:
+                pq.move(rec, "skip")
+            except pq.BadTransition as e:
+                return str(e)
             rec.pop("at", None)
         elif head == "t":
             self.data["awaiting"][str(chat_id)] = {"kind": "title", "key": key}
@@ -1700,9 +1845,8 @@ class IntakeBot:
         else:
             if not self.n8n_url:
                 return "Upload is off on this server."
-            rec["state"] = "uploading"   # also "⏫ Upload now" on a scheduled clip
-            rec.pop("at", None)
-            self._spawn(self._upload(key))
+            if (why := self.begin_upload(key)):   # also "⏫ Upload now" on a scheduled clip
+                return why
         self._save()
         await self._show_clip(c, key, rec)
         return "Uploading…" if head == "u" else "Skipped."
@@ -1716,7 +1860,7 @@ class IntakeBot:
         if head == "q":
             if rec.get("state") == "scheduled":
                 return "Already scheduled. Cancel the schedule first."
-            await self._keys(c, rec["chat"], rec["msg"], self.schedule_keyboard(key, self.now()))
+            await self._keys(c, chat_id, mid, self.schedule_keyboard(key, self.now()))
         elif head == "qb":
             await self._show_clip(c, key, rec)
         elif head == "qt":
@@ -1741,15 +1885,13 @@ class IntakeBot:
             if (err := check_when(when, self.now())):
                 await self._edit(c, chat_id, mid, f"Not scheduled: {err}")
                 return err
-            rec.update(state="scheduled", at=when.isoformat(), keep=True)
-            rec.pop("late", None)
-            self._save()
-            await self._show_clip(c, key, rec)
-            # A day of slack past the run: the API deletes job files after 24 h.
-            status, _ = await self._api(c, "POST", self._keep_path(key, rec),
-                                        json={"until": (when + timedelta(days=1)).isoformat()})
-            warn = ("" if status == 200 else "\n⚠️ Could not protect the file from cleanup; "
-                                             "it may be deleted after 24 h.")
+            try:
+                await pq.patch(key, {"action": "schedule", "publish_at": when.isoformat()}, self)
+            except pq.QueueError as e:
+                await self._edit(c, chat_id, mid, f"Not scheduled: {e}")
+                return str(e)
+            warn = ("\n⚠️ Could not protect the file from cleanup; it may be deleted after 24 h."
+                    if key in self.keep_failed else "")
             await self._edit(c, chat_id, mid,
                              f"🗓 Scheduled clip {rec['i'] + 1} for {self._local(when)}.{warn}")
             return "Scheduled."
@@ -1772,6 +1914,12 @@ class IntakeBot:
     def _keep_path(key, rec):
         return f"/api/jobs/{key.rsplit(':', 1)[0]}/clips/{rec['i']}/keep"
 
+    async def _keep(self, c, key, rec, when):
+        """Protect a scheduled clip's file from cleanup for a day past ``when``."""
+        status, _ = await self._api(c, "POST", self._keep_path(key, rec),
+                                    json={"until": (when + timedelta(days=1)).isoformat()})
+        return status
+
     async def _unkeep(self, c, key, rec):
         """Drop the cleanup protection a schedule set (best effort)."""
         if rec.pop("keep", None):
@@ -1791,7 +1939,7 @@ class IntakeBot:
 
     async def _typed_when(self, c, chat_id, key, text):
         rec = self.data["clips"].get(key or "")
-        if rec is None or rec.get("chat") != chat_id:
+        if rec is None or rec.get("chat") not in (None, chat_id):
             return await self._say(c, chat_id, "I do not know that clip any more.")
         again = " Press 🗓 Schedule upload again."
         try:
@@ -1809,7 +1957,7 @@ class IntakeBot:
         if not self.n8n_url:
             return
         now = self.now()
-        due = []
+        due, capped = [], None
         for key, rec in self.data["clips"].items():
             if rec.get("state") != "scheduled":
                 continue
@@ -1820,12 +1968,16 @@ class IntakeBot:
             except (TypeError, ValueError):   # unreadable time: run it rather than keep it forever
                 at, late, ready = None, False, True
             if ready:
+                if (capped := pq.reserve_upload(self.data["queue"], now)):
+                    break   # stays scheduled; the next UTC day picks it up
                 # Moved off "scheduled" before any await: no second tick or press can start it.
-                rec["state"] = "uploading"
-                rec.pop("at", None)
+                pq.move(rec, "start")
+                self._mark_started(rec)
                 if late:
                     rec["late"] = f"⏰ Ran late: it was scheduled for {self._local(at)}."
                 due.append(key)
+        if capped:
+            await self._cap_notice(now, capped)
         if not due:
             return
         self._save()
@@ -1833,6 +1985,16 @@ class IntakeBot:
             for key in due:
                 await self._show_clip(c, key, self.data["clips"][key])
                 self._spawn(self._upload(key))
+
+    async def _cap_notice(self, now, why):
+        """Say once per UTC day that the daily cap holds scheduled uploads back."""
+        day = pq.utc_day(now)
+        if self.data["queue"].get("cap_notice") == day:
+            return
+        self.data["queue"]["cap_notice"] = day
+        self._save()
+        log.warning("scheduled uploads held back: %s", why)
+        await self.notify(why + " Scheduled clips wait for the next day.")
 
     async def _scheduler(self, stop, is_active):
         while not stop.is_set() and is_active():
@@ -1849,34 +2011,46 @@ class IntakeBot:
             return await self._say(c, chat_id, "No title set.")
         if rec.get("state") in ("uploading", "uploaded"):
             return await self._say(c, chat_id, "That clip is already uploaded; title unchanged.")
-        rec["title"] = title
-        self._save()
-        await self._show_clip(c, key, rec)
+        try:
+            await pq.patch(key, {"title": title}, self)
+        except pq.QueueError as e:
+            return await self._say(c, chat_id, f"Title unchanged: {e}")
         await self._say(c, chat_id, f"Title of clip {rec['i'] + 1} set.")
 
     async def _upload(self, key):
         """POST one clip to the n8n webhook (contract in docs/telegram-bot.md)."""
         rec = self.data["clips"][key]
         job_id, i = key.rsplit(":", 1)[0], rec["i"]
-        settings = clean_settings(self.data["job_settings"].get(job_id))
+        privacy = pq.resolve_privacy(rec, self.data["queue"], self.job_priv(key))
         result = {"ok": False, "error": "could not read the clip from SilentShorts"}
         async with self.client_factory() as c:
             status, body = await self._api(c, "GET", f"/api/status/{job_id}")
             clips = ((body.get("result") or {}).get("clips") or []) if status == 200 else []
             clip = clips[i] if i < len(clips) else None
             got = await self._fetch_clip(c, clip) if clip else None  # fresh signature
+            drive_path = (rec.get("source") or {}).get("drive_output_path")
+            if got is None and drive_path:
+                got, why = await self._drive_clip(drive_path, self._clip_name(rec))
+                if why:
+                    result["error"] = why
             if got:
-                desc = (clip.get("video_description_for_instagram")
-                        or clip.get("video_description_for_tiktok") or rec["title"])[:5000]
-                tags = ",".join(dict.fromkeys(re.findall(r"#(\w+)", desc)))
+                desc = rec.get("description")
+                if desc is None:
+                    desc = ((clip or {}).get("video_description_for_instagram")
+                            or (clip or {}).get("video_description_for_tiktok") or rec["title"])[:5000]
+                tags = ",".join(rec["tags"] if isinstance(rec.get("tags"), list)
+                                else dict.fromkeys(re.findall(r"#(\w+)", desc)))
+                form = {"title": rec["title"][:TITLE_CHARS], "description": desc, "tags": tags,
+                        "privacy": privacy, "job_id": job_id, "clip_index": str(i)}
+                if rec.get("category_id"):
+                    form["category"] = str(rec["category_id"])
+                if rec.get("language"):
+                    form["language"] = str(rec["language"])
                 try:
                     r = await c.post(
                         self.n8n_url, timeout=600,
                         headers={"X-SilentShorts-Secret": self.n8n_secret},
-                        data={"title": rec["title"][:TITLE_CHARS], "description": desc,
-                              "tags": tags, "privacy": settings["priv"],
-                              "job_id": job_id, "clip_index": str(i)},
-                        files={"video": (got[1], got[0], "video/mp4")})
+                        data=form, files={"video": (got[1], got[0], "video/mp4")})
                     try:
                         result = r.json()
                     except ValueError:
@@ -1887,13 +2061,139 @@ class IntakeBot:
                     log.warning("n8n upload failed: %s", self._safe(e))
                     result = {"ok": False, "error": "n8n did not answer (timeout or network)"}
             if result.get("ok") is True:
-                rec.update(state="uploaded", youtube_url=str(result.get("youtube_url") or "")[:300],
-                           drive_link=str(result.get("drive_link") or "")[:300])
+                pq.move(rec, "succeed")
+                rec.pop("error", None)
+                rec.update(youtube_url=str(result.get("youtube_url") or "")[:300],
+                           drive_link=str(result.get("drive_link") or "")[:300],
+                           requested_privacy=str(result.get("requested_privacy") or privacy),
+                           forced_private=result.get("forced_private") is True)
+                if rec["forced_private"]:
+                    self.data["queue"]["forced_private_seen"] = True
+                    log.warning("YouTube kept clip %s private although %s was requested", key, privacy)
             else:
-                rec.update(state="failed", error=self._safe(result.get("error") or "unknown error")[:200])
+                pq.move(rec, "fail")
+                rec["error"] = self._safe(result.get("error") or "unknown error")[:200]
             self._save()
             await self._show_clip(c, key, rec)
             await self._unkeep(c, key, rec)   # no automatic retry: the file is free to go
+
+    @staticmethod
+    def _clip_name(rec):
+        """The clip's file name in its Drive folder, as the queue stored it."""
+        name = rec.get("file_name") or os.path.basename(urlsplit(rec.get("video_url") or "").path)
+        return name or None
+
+    async def _drive_clip(self, path, name=None):
+        """((bytes, file name), None) of a clip fetched from Drive, or (None, why).
+        ``path`` is the clip's Drive folder and ``name`` the file in it."""
+        try:
+            drive = importlib.import_module("silentshorts.integrations.drive_rclone")
+        except ImportError:
+            return None, "the clip is gone from this server and Drive fetch is not installed"
+
+        def fetch():
+            with tempfile.TemporaryDirectory() as folder:
+                local = drive.fetch_clip(path, folder, name=name)
+                if os.path.getsize(local) > UPLOAD_LIMIT:
+                    raise ValueError("the clip is larger than 100 MB")
+                with open(local, "rb") as f:
+                    return f.read(), os.path.basename(local) or "clip.mp4"
+        try:
+            return await asyncio.to_thread(fetch), None
+        except Exception as e:
+            log.warning("drive fetch failed: %s", self._safe(e))
+            return None, f"could not fetch the clip from Drive: {self._safe(e)}"[:200]
+
+    # --- publish queue (shared with the dashboard through publish_queue) -------
+    @property
+    def uploads_enabled(self) -> bool:
+        return bool(self.n8n_url)
+
+    def job_priv(self, key):
+        """The Telegram panel's privacy for the clip's job, or None when it has no panel."""
+        raw = self.data["job_settings"].get(key.rsplit(":", 1)[0])
+        return clean_settings(raw)["priv"] if raw else None
+
+    def when_error(self, when) -> Optional[str]:
+        return check_when(when, self.now())
+
+    def _mark_started(self, rec):
+        rec.pop("at", None)
+        rec["attempts"] = int(rec.get("attempts") or 0) + 1
+
+    def begin_upload(self, key) -> Optional[str]:
+        """Reserve a slot of today's cap, mark the clip uploading and start it.
+        Returns why it cannot, else None. No await: nothing can start it twice."""
+        rec = self.data["clips"][key]
+        try:
+            pq.next_state(pq.state_of(rec), "upload_now")
+        except pq.BadTransition as e:
+            return str(e)
+        if (why := pq.reserve_upload(self.data["queue"], self.now())):
+            return why
+        pq.move(rec, "upload_now")
+        self._mark_started(rec)
+        rec.pop("late", None)
+        self._spawn(self._upload(key))
+        return None
+
+    def reconcile(self) -> int:
+        """An upload cut off by a restart has no outcome we can know: mark it failed."""
+        stale = [r for r in self.data["clips"].values() if pq.state_of(r) == "uploading"]
+        for rec in stale:
+            pq.move(rec, "interrupt")
+            rec["error"] = "interrupted"
+        if stale:
+            self._save()
+            log.warning("%d upload(s) were interrupted by a restart; marked failed", len(stale))
+        return len(stale)
+
+    def enqueue_clip(self, job_id, i, clip, source) -> bool:
+        """Add one finished clip as a pending item unless it is already there."""
+        key = f"{job_id}:{i}"
+        if key in self.data["clips"]:
+            return False
+        title = clip.get("video_title_for_youtube_short") or f"Clip {i + 1}"
+        desc = (clip.get("video_description_for_instagram")
+                or clip.get("video_description_for_tiktok") or title)[:5000]
+        rec = {"chat": None, "i": i, "title": title[:TITLE_CHARS], "link": None, "state": "pending",
+               "description": desc, "tags": list(dict.fromkeys(re.findall(r"#(\w+)", desc))),
+               "source": source.as_dict(), "category_id": pq.default_category(), "language": None,
+               "privacy": None, "attempts": 0, "forced_private": False, "requested_privacy": None,
+               "video_url": clip.get("video_url") if isinstance(clip.get("video_url"), str) else None}
+        rec["file_name"] = self._clip_name(rec)
+        rec.update(explain(clip))
+        self.data["clips"][key] = rec
+        return True
+
+    async def notify(self, text, queue_button=False):
+        """A short message to every allowed chat, with an Open queue button when
+        asked; never raises."""
+        markup = [[_btn("📋 Open queue", "ql:0")]] if queue_button else None
+        try:
+            async with self.client_factory() as c:
+                for chat in sorted(self.allowed):
+                    await self._say(c, chat, text, markup)
+        except Exception as e:
+            log.warning("telegram notice failed: %s", self._safe(e))
+
+    async def after_change(self, key, protect_until=None, release=False):
+        """Bring the Telegram card and the cleanup protection in line after a dashboard edit."""
+        rec = self.data["clips"][key]
+        drive = (rec.get("source") or {}).get("drive_output_path")
+        try:
+            async with self.client_factory() as c:
+                await self._show_clip(c, key, rec)
+                self.keep_failed.discard(key)
+                if protect_until and not drive:
+                    rec["keep"] = True
+                    self._save()
+                    if await self._keep(c, key, rec, protect_until) != 200:
+                        self.keep_failed.add(key)
+                elif release:
+                    await self._unkeep(c, key, rec)
+        except Exception as e:
+            log.warning("queue change not mirrored to telegram: %s", self._safe(e))
 
     # --- cancelling jobs ------------------------------------------------
     # callback_data "cj|cy|cn:<where>:<job id>": ask, yes, no. <where> is "s" for
@@ -2136,7 +2436,7 @@ class IntakeBot:
         """(text, markup): this chat's scheduled YouTube uploads, then the
         Upload-Post posts when Upload-Post is configured."""
         mine = sorted(((k, r) for k, r in self.data["clips"].items()
-                       if r.get("state") == "scheduled" and r.get("chat") == chat_id),
+                       if r.get("state") == "scheduled" and r.get("chat") in (None, chat_id)),
                       key=lambda kr: kr[1].get("at") or "")
         parts, markup = [], []
         if mine:
@@ -2173,10 +2473,142 @@ class IntakeBot:
         await self._say(c, chat_id, "Cancelled." if status == 200
                         else f"Could not cancel: {self._detail(body)}")
 
+    # --- publish queue panel ---------------------------------------------
+    # Every read and write goes through publish_queue, as the dashboard's does, so
+    # a Drive item (no chat, no message) and a Telegram clip behave the same.
+    # callback_data: ql:<page>, qd|qm|qv|qw|qk|qu|qr|qe:<key>, qs:, qi:<start>,
+    # qo:<start>:<hours>, vd:<privacy>.
+    def queue_keyboard(self, items, page):
+        page, chunk = qp.page_of(items, page)
+        rows = [[_btn(f"{page * qp.PAGE + k + 1}. {i['title'][:28]}", f"qd:{i['id']}")]
+                for k, i in enumerate(chunk)]
+        nav = ([_btn("« Prev", f"ql:{page - 1}")] if page else []) + (
+            [_btn("Next »", f"ql:{page + 1}")] if page < qp.pages(len(items)) - 1 else [])
+        tail = [_btn("🔄 Refresh", f"ql:{page}")]
+        if any(i["state"] == "pending" for i in items):
+            tail.insert(0, _btn("📅 Schedule all pending", "qs:"))
+        return rows + ([nav] if nav else []) + [tail]
+    def queue_item_keyboard(self, item, page):
+        k, state = item["id"], item["state"]
+        rows = []
+        if qp.can(item, "schedule"):
+            rows.append([_btn("✅ Approve: pick a time" if state == "pending" else "🗓 Change time", f"qm:{k}")])
+        row = [_btn(label, f"{head}:{k}") for head, action, label in (
+            ("qr", "retry", "🔁 Retry"), ("qu", "upload_now", "⏫ Upload now"),
+            ("qe", "unschedule", "↩️ Unschedule"), ("qk", "skip", "⏭ Skip")) if qp.can(item, action)]
+        rows += _rows(row, 2)
+        if state in ("pending", "scheduled", "failed"):
+            rows.append([_btn(f"👁 {item['effective_privacy']} → {qp.next_privacy(item['effective_privacy'])}", f"qv:{k}")]
+                        + ([_btn("Follow default", f"qw:{k}")] if item["privacy"] else []))
+            rows.append([_btn("✏️ Edit title", f"t:{k}")])
+        return rows + [[_btn("« Queue", f"ql:{page}")]]
+    async def _queue_list(self, c, chat_id, mid, page, note=None):
+        items, settings = self._queue_items()
+        text = qp.list_text(items, settings, page, self._local)
+        await self._edit(c, chat_id, mid, (note + "\n\n" if note else "") + text,
+                         self.queue_keyboard(items, page) if items else None)
+    def _queue_items(self):
+        view = pq.view(self)
+        return qp.ordered(view["items"]), view["settings"]
+    async def _queue_item(self, c, chat_id, mid, key, note=None):
+        items, _ = self._queue_items()
+        at = next((n for n, i in enumerate(items) if i["id"] == key), None)
+        if at is None:
+            return await self._queue_list(c, chat_id, mid, 0)
+        text = qp.detail_text(items[at], self._local) + (f"\n\n{note}" if note else "")
+        await self._edit(c, chat_id, mid, text, self.queue_item_keyboard(items[at], at // qp.PAGE))
+    async def _queue_cmd(self, c, chat_id, rest):
+        items, settings = self._queue_items()
+        await self._say(c, chat_id, qp.list_text(items, settings, 0, self._local),
+                        self.queue_keyboard(items, 0) if items else None)
+    async def _visibility_cmd(self, c, chat_id, rest):
+        word = rest.strip().lower()
+        if word:
+            try:
+                pq.set_settings({"default_privacy": word}, self)
+            except pq.QueueError as e:
+                return await self._say(c, chat_id, f"{e}. Use /visibility private, unlisted or public.")
+        await self._say(c, chat_id, *self._visibility_view())
+    def _visibility_view(self):
+        current = pq.settings(self)["default_privacy"]
+        return (f"Default visibility: {current}\n{qp.DEFAULT_NOTE}",
+                [[_btn(("✓ " if p == current else "") + p, f"vd:{p}") for p in pq.PRIVACIES]])
+    async def _queue_callback(self, c, chat_id, mid, head, arg):
+        if head == "ql":
+            return await self._queue_list(c, chat_id, mid, int(arg) if arg.isdigit() else 0)
+        if head == "vd":
+            try:
+                pq.set_settings({"default_privacy": arg}, self)
+            except pq.QueueError as e:
+                return str(e)
+            await self._edit(c, chat_id, mid, *self._visibility_view())
+            return f"Default visibility: {arg}."
+        if head in ("qs", "qi", "qo"):
+            return await self._queue_schedule_all(c, chat_id, mid, head, arg)
+        try:
+            item = pq.get_item(arg, self)
+        except pq.QueueError as e:
+            return str(e)
+        if head == "qd":
+            return await self._queue_item(c, chat_id, mid, arg)
+        if head == "qm":
+            return await self._keys(c, chat_id, mid, self.schedule_keyboard(arg, self.now(), f"qd:{arg}"))
+        if head == "qv":
+            body, toast = {"privacy": qp.next_privacy(item["effective_privacy"])}, None
+        elif head == "qw":
+            body, toast = {"privacy": None}, "Follows the default."
+        else:
+            body, toast = {"action": QUEUE_ACTIONS[head]}, {
+                "qk": "Skipped.", "qu": "Uploading…", "qr": "Back in the queue.",
+                "qe": "Schedule cancelled."}[head]
+        try:
+            await pq.patch(arg, body, self)
+        except pq.QueueError as e:
+            toast = str(e)
+            await self._queue_item(c, chat_id, mid, arg, note=toast)
+            return toast
+        await self._queue_item(c, chat_id, mid, arg)
+        return toast or f"Visibility: {pq.get_item(arg, self)['effective_privacy']}."
+    async def _queue_schedule_all(self, c, chat_id, mid, head, arg):
+        items, _ = self._queue_items()
+        waiting = [i for i in items if i["state"] == "pending"]
+        if not waiting:
+            await self._queue_list(c, chat_id, mid, 0)
+            return "Nothing is waiting."
+        if head == "qs":
+            rows = self.quick_choices(self.now(), lambda code: f"qi:{code}")
+            await self._edit(c, chat_id, mid, f"Schedule {len(waiting)} waiting video(s) in queue order. "
+                                              "When should the first one go up?",
+                             rows + [[_btn("« Queue", "ql:0")]])
+            return None
+        code, _, hours = arg.partition(":")
+        start = quick_time(code, self.now(), self.tz)
+        if start is None or start <= self.now():
+            return "That start time has passed. Pick another."
+        if head == "qi":
+            rows = [[_btn(f"every {n} hours", f"qo:{code}:{n}") for n in qp.INTERVALS]]
+            await self._edit(c, chat_id, mid, f"First video {self._local(start)}. How far apart?",
+                             rows + [[_btn("« Back", "qs:")]])
+            return None
+        if not hours.isdigit() or int(hours) not in qp.INTERVALS:
+            return None
+        done, why = 0, None
+        for item, when in zip(waiting, qp.slots(start, int(hours), len(waiting))):
+            try:
+                await pq.patch(item["id"], {"action": "schedule", "publish_at": when.isoformat()}, self)
+            except pq.QueueError as e:
+                why = str(e)
+                break
+            done += 1
+        note = f"Scheduled {done} of {len(waiting)}, from {self._local(start)} every {hours} hours."
+        await self._queue_list(c, chat_id, mid, 0, note=note + (f"\nStopped: {why}" if why else ""))
+        return note
     # --- polling loop ---------------------------------------------------
     async def run(self, stop: asyncio.Event, is_active: Callable[[], bool] = lambda: True):
         """Never raises. Stops when `stop` is set or the instance drains."""
         delay, conflict_logged = 1.0, False
+        self.reconcile()
+        pq.register(self)
         self._spawn(self._scheduler(stop, is_active))   # first check now: runs uploads missed while down
         try:
             async with self.client_factory() as c:
@@ -2207,6 +2639,7 @@ class IntakeBot:
                         await self.sleep(delay + random.random())
                         delay = min(60.0, delay * 2)
         finally:
+            pq.unregister(self)
             for t in list(self._tasks):
                 t.cancel()
 

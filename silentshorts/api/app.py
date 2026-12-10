@@ -4240,20 +4240,25 @@ async def tweet_card_avatar(request: Request, file: UploadFile = File(...)):
     return {"id": avatar_id, "url": f"{prefix}/{avatar_id}.png"}
 
 
-def _tweet_card_profile_view(saved):
-    return {"config": saved, "effective": tweet_card_cfg.effective(saved)}
+def _tweet_card_profile_view(saved, avatar_dir, prefix):
+    """The saved profile, what it renders as, and the URL of its avatar image (None
+    when there is none or the file has been pruned)."""
+    avatar = (saved.get("profile") or {}).get("avatar")
+    on_disk = avatar and os.path.isfile(os.path.join(avatar_dir, f"{avatar}.png"))
+    return {"config": saved, "effective": tweet_card_cfg.effective(saved),
+            "avatar_url": f"{prefix}/{avatar}.png" if on_disk else None}
 
 
 @app.get("/api/tweet-card/profile")
 async def tweet_card_profile_get(request: Request):
-    _avatar_dir, profile_path, _prefix = await _tweet_card_scope(request)
-    return _tweet_card_profile_view(_saved_tweet_card_profile(profile_path))
+    avatar_dir, profile_path, prefix = await _tweet_card_scope(request)
+    return _tweet_card_profile_view(_saved_tweet_card_profile(profile_path), avatar_dir, prefix)
 
 
 @app.put("/api/tweet-card/profile")
 async def tweet_card_profile_put(request: Request):
     """Replace the saved profile with the (partial) config in the body."""
-    avatar_dir, profile_path, _prefix = await _tweet_card_scope(request)
+    avatar_dir, profile_path, prefix = await _tweet_card_scope(request)
     try:
         body = await request.json()
     except ValueError:
@@ -4261,7 +4266,7 @@ async def tweet_card_profile_put(request: Request):
     saved = _tweet_card_checked(body, avatar_dir)
     os.makedirs(os.path.dirname(profile_path), exist_ok=True)
     write_json_atomic(profile_path, saved)
-    return _tweet_card_profile_view(saved)
+    return _tweet_card_profile_view(saved, avatar_dir, prefix)
 
 
 @app.post("/api/tweet-card/preview")
@@ -4868,6 +4873,79 @@ async def get_status(job_id: str, request: Request):
         # offer), so the dashboard can say so next to the clips.
         "partial": job.get('partial'),
     }
+
+
+# --- publish queue (self-host): the dashboard's view of the Telegram bot's clip queue ---
+from silentshorts.integrations import publish_queue as _pq
+
+
+def _queue_guard() -> None:
+    if BILLING_ENABLED:
+        raise HTTPException(status_code=404, detail="Not found")
+    if not _pq.running():
+        raise HTTPException(status_code=503, detail="bot not running")
+
+
+async def _queue_body(request: Request):
+    try:
+        return await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="body must be JSON") from None
+
+
+def _queue_error(e: "_pq.QueueError") -> HTTPException:
+    return HTTPException(status_code=e.status, detail=str(e))
+
+
+@app.get("/api/publish-queue")
+async def publish_queue_list():
+    _queue_guard()
+    return _pq.view()
+
+
+@app.put("/api/publish-queue/settings")
+async def publish_queue_settings(request: Request):
+    _queue_guard()
+    body = await _queue_body(request)
+    try:
+        return _pq.set_settings(body)
+    except _pq.QueueError as e:
+        raise _queue_error(e) from None
+
+
+@app.post("/api/publish-queue/enqueue")
+async def publish_queue_enqueue(request: Request):
+    _queue_guard()
+    body = await _queue_body(request)
+    job_id = body.get("job_id") if isinstance(body, dict) else None
+    if not isinstance(job_id, str) or not _is_uuid_id(job_id):
+        raise HTTPException(status_code=400, detail="job_id is not valid")
+    status = await get_status(job_id, request)
+    clips = ((status.get("result") or {}).get("clips")) or []
+    try:
+        return {"added": await _pq.enqueue(job_id, body.get("source"), clips)}
+    except _pq.QueueError as e:
+        raise _queue_error(e) from None
+
+
+@app.post("/api/publish-queue/drive-status")
+async def publish_queue_drive_status(request: Request):
+    _queue_guard()
+    body = await _queue_body(request)
+    try:
+        return _pq.drive_status(body)
+    except _pq.QueueError as e:
+        raise _queue_error(e) from None
+
+
+@app.patch("/api/publish-queue/{item_id}")
+async def publish_queue_patch(item_id: str, request: Request):
+    _queue_guard()
+    body = await _queue_body(request)
+    try:
+        return await _pq.patch(item_id, body)
+    except _pq.QueueError as e:
+        raise _queue_error(e) from None
 
 
 def _locate_source_for_range(job_id: str, start=None, end=None):

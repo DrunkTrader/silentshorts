@@ -28,7 +28,10 @@ upload) to the channel you sign in with once. Code:
    - Scopes: you can leave them empty; the helper asks for
      `https://www.googleapis.com/auth/youtube.upload` itself.
    - Audience / Test users: add the Google account that owns the channel.
-   - Leave the publishing status on **Testing**.
+   - Set the publishing status to **In production** (Publish app). In
+     **Testing**, Google expires the refresh token after 7 days, so an
+     unattended scheduler would stop uploading every week. The app stays
+     "unverified": you only click through the warning once at sign-in.
 4. APIs & Services → Credentials → Create credentials → OAuth client ID →
    application type **Desktop app**. Download the JSON
    (`client_secret_….json`) and copy it to the server, outside the repository.
@@ -96,14 +99,18 @@ for now, because the bot reads them.
   411.
 - The video is spooled to an unnamed temporary file, which is deleted when the
   request ends, on every path.
+- Optional fields: `category` (a numeric YouTube category id, default
+  `YOUTUBE_CATEGORY_ID` or 22, People & Blogs) and `language` (a language tag
+  such as `en` or `pt-BR`, sent as `defaultLanguage` and
+  `defaultAudioLanguage`). Anything else is refused with 400.
 - Metadata: title, description (5000 characters, `<` and `>` removed, since
-  YouTube refuses them), tags from the `tags` field, `categoryId` 22 (People &
-  Blogs), `selfDeclaredMadeForKids` false, `privacyStatus` from the bot.
+  YouTube refuses them), tags from the `tags` field, `categoryId`,
+  `selfDeclaredMadeForKids` false, `privacyStatus` from the bot.
 - The access token is refreshed from the refresh token on every upload. The
   upload is a resumable session: an interrupted transfer asks YouTube how much
   arrived and continues from there (4 tries).
-- Answer: `{"ok": true, "youtube_url": "https://youtu.be/<id>", "privacy": "…"}`,
-  or `{"ok": false, "error": "<short reason>"}`. Google's own error text is
+- Answer: `{"ok": true, "youtube_url": "https://youtu.be/<id>", "privacy": "…",
+  "forced_private": false, "requested_privacy": "…"}`, or `{"ok": false, "error": "<short reason>"}`. Google's own error text is
   never passed on, only its short reason code. The bot shows the error in the
   chat. This receiver has no Drive copy, so the bot's message shows
   `Drive: ?`.
@@ -124,6 +131,20 @@ Uploads count against the project's YouTube Data API quota. The current
 10,000 daily units per upload, about 6 uploads a day. The Quotas page of the
 Cloud console shows which applies to your project.
 
+## Publish queue settings
+The dashboard and Telegram share one publish queue (`/api/publish-queue`). These
+variables tune it; none is required.
+```
+# category sent with every upload when the clip has none (default 22)
+YOUTUBE_CATEGORY_ID=
+# visibility used until you pick one in the dashboard: private|unlisted|public
+YOUTUBE_DEFAULT_PRIVACY=
+# uploads started per UTC day (default 6; see Quota)
+YOUTUBE_DAILY_CAP=
+```
+A clip with no visibility of its own gets the saved default when its upload
+starts, not when it was queued. Past the daily cap the bot refuses manual
+uploads with a message, and scheduled clips wait for the next UTC day.
 ## Private-only uploads (unaudited projects)
 
 Google has locked videos uploaded through unaudited API projects to private
@@ -132,6 +153,7 @@ until the project passes the YouTube API compliance audit. The current
 but an account's own settings can still make uploads private. The receiver does
 not guess: when YouTube answers with `privacyStatus: private` for a clip that
 was sent as unlisted or public, the link in the chat says "YouTube kept it
-private, not <privacy>". To lift a project lock, apply for the audit (YouTube
+private, not <privacy>", the answer carries `forced_private: true` with the
+`requested_privacy`, the dashboard shows it, and the API logs a warning. To lift a project lock, apply for the audit (YouTube
 API Services audit and quota extension form), or change the video's visibility
 by hand in YouTube Studio.

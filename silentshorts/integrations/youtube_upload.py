@@ -52,6 +52,8 @@ REDIRECT_URI = "http://127.0.0.1:8765"
 
 PRIVACY = ("private", "unlisted", "public")
 TITLE_CHARS = 100
+CATEGORY_RE = re.compile(r"\d{1,3}")
+LANGUAGE_RE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}")
 DESCRIPTION_CHARS = 5000
 TAG_CHARS = 450                  # YouTube caps all tags at 500 characters
 MAX_BYTES = 100 * 1024 * 1024    # the bot sends 50 MB at most (Bot API limit)
@@ -204,17 +206,22 @@ def _done(r: httpx.Response, privacy: str) -> dict:
         raise UploadError("YouTube answered without a video id")
     got = (body.get("status") or {}).get("privacyStatus") or privacy
     return {"video_id": vid, "youtube_url": f"https://youtu.be/{vid}", "privacy": got,
+            "requested_privacy": privacy,
             "forced_private": privacy != "private" and got == "private"}
 
 
 async def upload_video(client: httpx.AsyncClient, f, size: int, *, title: str,
-                       description: str, tags: list, privacy: str, path: str | None = None) -> dict:
+                       description: str, tags: list, privacy: str, path: str | None = None,
+                       category: str | None = None, language: str | None = None) -> dict:
     """Upload the open mp4 ``f`` (``size`` bytes) with a resumable session."""
     path = path or token_path()
     tok = load_token(path)
     auth = {"Authorization": f"Bearer {await access_token(client, tok, path)}"}
-    meta = {"snippet": {"title": title, "description": description, "tags": tags,
-                        "categoryId": "22"},
+    snippet = {"title": title, "description": description, "tags": tags,
+               "categoryId": category or default_category()}
+    if language:
+        snippet.update(defaultLanguage=language, defaultAudioLanguage=language)
+    meta = {"snippet": snippet,
             "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False}}
     try:
         r = await client.post(UPLOAD_URL, params={"uploadType": "resumable", "part": "snippet,status"},
@@ -254,6 +261,9 @@ def _fail(status: int, error: str) -> JSONResponse:
     return JSONResponse({"ok": False, "error": error}, status_code=status)
 
 
+def default_category() -> str:
+    raw = os.environ.get("YOUTUBE_CATEGORY_ID", "").strip()
+    return raw if CATEGORY_RE.fullmatch(raw) else "22"
 def _billing() -> bool:
     return os.environ.get("BILLING_ENABLED", "").lower() in ("1", "true", "yes")
 
@@ -286,7 +296,7 @@ async def youtube_upload_endpoint(request: Request):
     if length > MAX_BYTES + 64 * 1024:   # the body cannot outgrow its Content-Length
         return _fail(413, f"video too large (max {MAX_BYTES // (1024 * 1024)} MB)")
     try:
-        form = await request.form(max_files=1, max_fields=10)
+        form = await request.form(max_files=1, max_fields=12)
     except Exception:
         return _fail(400, "unreadable multipart form")
     try:   # the video is spooled to an unnamed temp file; form.close() deletes it
@@ -305,6 +315,12 @@ async def youtube_upload_endpoint(request: Request):
         size = video.size if video.size is not None else video.file.seek(0, os.SEEK_END)
         if size > MAX_BYTES:
             return _fail(413, f"video too large (max {MAX_BYTES // (1024 * 1024)} MB)")
+        category = str(form.get("category") or "").strip()
+        language = str(form.get("language") or "").strip()
+        if category and not CATEGORY_RE.fullmatch(category):
+            return _fail(400, "category must be a numeric YouTube category id")
+        if language and not LANGUAGE_RE.fullmatch(language):
+            return _fail(400, "language must be a language tag like en or pt-BR")
         description = _clean(str(form.get("description") or ""))[:DESCRIPTION_CHARS]
         # Optional clip score (0-100): below the floor or past the daily cap it is not
         # uploaded, and the caller keeps it for review. No score sent = no gate.
@@ -322,7 +338,8 @@ async def youtube_upload_endpoint(request: Request):
             async with client_factory() as client:
                 res = await upload_video(client, video.file, size, title=_clean(title),
                                          description=description,
-                                         tags=_tags(str(form.get("tags") or "")), privacy=privacy)
+                                         tags=_tags(str(form.get("tags") or "")), privacy=privacy,
+                                         category=category or None, language=language or None)
         except UploadError as e:
             return _fail(503 if str(e) == NOT_CONNECTED else 502, str(e))
         if features.enabled("upload_gate"):
@@ -331,9 +348,13 @@ async def youtube_upload_endpoint(request: Request):
         log.info("youtube upload done: video %s, privacy %s", res["video_id"], res["privacy"])
         url = res["youtube_url"]
         if res["forced_private"]:
+            log.warning("YouTube forced video %s to private although %s was requested: the "
+                        "OAuth project is unaudited or the account restricts it",
+                        res["video_id"], privacy)
             # The bot shows youtube_url as is: the only place the note reaches the chat.
             url += f" (YouTube kept it private, not {privacy}: see docs/youtube-upload.md)"
-        return {"ok": True, "youtube_url": url, "privacy": res["privacy"]}
+        return {"ok": True, "youtube_url": url, "privacy": res["privacy"],
+                "forced_private": res["forced_private"], "requested_privacy": privacy}
     finally:
         await form.close()
 

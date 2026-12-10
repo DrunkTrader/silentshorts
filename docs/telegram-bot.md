@@ -54,6 +54,32 @@ This is separate from the admin-alert bot (`TELEGRAM_BOT_TOKEN`,
   Upload-Post it still lists the YouTube uploads. `/cancel <id>` cancels an
   Upload-Post post (not a job: jobs are cancelled with `/jobs` or the 🛑
   button).
+- `/queue` lists the publish queue, the same one the dashboard's Publish queue
+  tab shows: clips from Telegram jobs and clips the Drive watcher queued (see
+  [drive-pipeline.md](drive-pipeline.md)). Waiting, scheduled and failed clips
+  come first (scheduled ones by time), finished ones after; five per page with
+  Prev / Next. Each line has the state, the visibility the upload will get
+  ("(default)" when it follows the queue default) and the time in
+  `TELEGRAM_TIMEZONE`; a clip YouTube forced to private says "kept private by
+  YouTube (asked public)". The header counts waiting, scheduled and failed clips
+  and today's uploads against the daily cap. Tap a clip for its buttons:
+  Approve (pick a time) or Change time (the schedule menu below, including
+  typed times), Upload now, Skip, Retry (failed), Unschedule, a visibility
+  button that cycles private, unlisted, public for that clip (Follow default
+  clears it) and Edit title. Which buttons appear follows the same state table
+  as the dashboard. Drive clips have no Telegram message of their own; every
+  button works from this panel. An upload refused by the daily cap says why in
+  the reply.
+  📅 Schedule all pending asks for the first time (the schedule menu's quick
+  choices) and then the spacing, every 6, 12 or 24 hours, and schedules every
+  waiting clip in queue order. It stops at the first time the schedule refuses
+  (past, or more than 60 days ahead) and says how many it scheduled.
+- `/visibility` shows the queue's default visibility (private, unlisted or
+  public) with one button each; `/visibility public` sets it directly. "Applies
+  to videos still in the queue that follow the default." A clip you gave its own
+  visibility keeps it. The same setting is in the dashboard.
+- When the Drive watcher queues clips, the bot sends "<n> new clips from <file>
+  waiting in the publish queue" with an Open queue button.
 - Pick it yourself: `/cut [job] <start>-<end>` (`mm:ss`, `h:mm:ss` or seconds,
   e.g. `/cut 1:20-2:05`) cuts exactly that range as a new clip, and
   `/cut [job] "from words" .. "to words"` finds the two quotes in the job's
@@ -117,6 +143,32 @@ ticked); picking one edits the panel and goes back.
 Actions: Start, Save as preset, Load preset, Cancel. Every button press is
 answered; presses from a chat OR a user not in `TELEGRAM_ALLOWED_CHAT_IDS` get
 no answer at all (in a group, list the members' user ids too).
+
+## Tweet card details
+With layout Tweet Card the panel has a Tweet card details button. It edits the
+job's card; ⭐ Save as my default merges the changes into the saved profile
+(`GET`/`PUT /api/tweet-card/profile`), the profile the dashboard's Tweet Card
+editor reads and writes, so both show the same fields.
+
+| Field | Where in Telegram |
+| --- | --- |
+| Headline text, footer, date line, stats counts | main menu (type the text, `auto`, `off`, `default`) |
+| Display name, handle, avatar | main menu |
+| Verified badge | main menu (default, on, off) |
+| Highlight mode (auto, marker, none) | 🎨 Style |
+| Highlight colour, badge colour | 🎨 Style (`#RRGGBB` or a colour name, `default`) |
+| Highlight share (how much of the headline, when Highlight is auto) | 🎨 Style (0 to 100) |
+| Stats row on or off | 🎨 Style |
+| Menu dots on or off | 🎨 Style |
+| Font of the name and handle, headline, stats, date line, footer, captions | 🔤 Fonts, one picker per part: Default, a bundled family, or ⌨️ Type a family name |
+
+Fonts are family names (the bundled ones or any family installed on the
+server); font files cannot be set over the API. Reset to defaults clears the
+job's changes. Not editable in Telegram or the dashboard: the headline size, text colour and
+emoji, footer size and colour, window geometry and watermark, the colour
+palette, caption look (size, case, words per chunk, outline, colours,
+position), card margin and offset, icons, and the stats labels, range and
+seed; set those with `TWEET_CARD_CONFIG` or the saved profile file.
 
 ## Split screen
 
@@ -233,10 +285,15 @@ The webhook contract a receiver must implement:
 - Fields: `video` (the mp4, fetched from the local API), `title` (100 chars
   max), `description` (the clip's description, else its title; 5000 chars
   max), `tags` (the description's hashtags, comma-separated, may be empty),
-  `privacy` (`private|unlisted|public`, from the job's panel), `job_id`,
-  `clip_index` (0-based, like `/schedule`'s API call).
+  `privacy` (`private|unlisted|public`: the clip's own choice, else the queue default from
+  `/visibility`, else the job's panel), `category` (YouTube category id; the
+  environment's `YOUTUBE_CATEGORY_ID`, default `22`), `language` (optional
+  language code, left out when unset), `job_id`, `clip_index` (0-based, like
+  `/schedule`'s API call).
 - Answer JSON: `{"ok": true, "drive_link": "...", "youtube_url": "..."}` or
-  `{"ok": false, "error": "..."}`. The error is shown in the chat with the
+  `{"ok": false, "error": "..."}`; a receiver may add `forced_private` and
+  `requested_privacy` when YouTube kept the video private (the clip then says so
+  and the bot logs a warning). The error is shown in the chat with the
   secret and the webhook URL masked.
 
 ## State file

@@ -214,3 +214,29 @@ def test_cloud_callers_need_an_account_and_get_their_own_folders(store, monkeypa
     assert call("GET", "/api/tweet-card/profile").json()["config"] == {}
     bad = call("PUT", "/api/tweet-card/profile", json={"profile": {"avatar": body["id"]}})
     assert bad.status_code == 400
+
+
+def test_profile_view_carries_the_avatar_url_after_reload(store):
+    assert call("GET", "/api/tweet-card/profile").json()["avatar_url"] is None
+    up = upload(image_bytes()).json()
+    put = call("PUT", "/api/tweet-card/profile", json={"profile": {"avatar": up["id"]}}).json()
+    assert put["avatar_url"] == up["url"]
+    got = call("GET", "/api/tweet-card/profile").json()
+    assert got["avatar_url"] == up["url"] and got["config"]["profile"]["avatar"] == up["id"]
+    assert call("GET", up["url"]).status_code in (200, 404)
+    call("PUT", "/api/tweet-card/profile", json={"profile": {"name": "No avatar"}})
+    assert call("GET", "/api/tweet-card/profile").json()["avatar_url"] is None
+
+
+def test_every_telegram_editable_field_round_trips_through_the_profile(store):
+    body = {"headline": {"highlight": "marker", "highlight_color": "#FF3B30", "font": {"family": "Figtree"}},
+            "stats": {"enabled": False, "likes": "1.2M", "font": {"family": "Figtree"}},
+            "profile": {"badge_color": "#1DA1F2", "show_menu_dots": False, "show_badge": True,
+                        "font": {"family": "Liberation Serif"}},
+            "footer": {"font": {"family": "Archivo Black"}}, "date": {"font": {"family": "Figtree"}},
+            "captions": {"font": {"family": "Figtree"}}}
+    assert call("PUT", "/api/tweet-card/profile", json=body).status_code == 200
+    got = call("GET", "/api/tweet-card/profile").json()
+    assert got["config"] == body
+    assert got["effective"]["headline"]["highlight"] == "marker" and got["effective"]["stats"]["enabled"] is False
+    assert got["effective"]["profile"]["show_menu_dots"] is False
