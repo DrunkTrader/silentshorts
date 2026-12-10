@@ -510,8 +510,8 @@ def test_drive_clip_is_fetched_from_drive_when_the_local_file_is_gone(rig, monke
     seed(rig)
     rig.routes[f"GET /api/status/{JOB}"] = httpx.Response(404, json={"detail": "Job not found"})
     asked = {}
-    def fetch_clip(path, dest):
-        asked["path"] = path
+    def fetch_clip(path, dest, name=None):
+        asked.update(path=path, name=name)
         out = tmp_path / "dl.mp4"
         out.write_bytes(b"FROMDRIVE")
         return str(out)
@@ -521,10 +521,42 @@ def test_drive_clip_is_fetched_from_drive_when_the_local_file_is_gone(rig, monke
         await pq.patch(key(), {"action": "upload_now"})
         await rig.settle()
     run(go())
-    assert asked["path"] == "out/a/1.mp4"
+    assert asked == {"path": "out/a/1.mp4", "name": "a.mp4"}
     f = form_of(rig.uploads()[0])
     assert f["video"] == "FROMDRIVE" and f["title"] == "Big title" and f["description"] == "Watch #ai #clips #ai"
     assert pq.get_item(key())["state"] == "uploaded"
+
+
+class FakeDrive:
+    def __init__(self):
+        self.copied = []
+
+    def spec(self, path):
+        return f"remote:{path}"
+
+    def copyto(self, src, dst):
+        self.copied.append(src)
+        with open(dst, "wb") as f:
+            f.write(b"FROMDRIVE")
+
+
+@pytest.mark.parametrize("forget_name", [False, True])
+def test_the_clip_file_name_is_fetched_from_the_drive_folder(rig, monkeypatch, forget_name):
+    from silentshorts.integrations import drive_rclone
+    seed(rig)
+    if forget_name:
+        del rig.bot.data["clips"][key()]["file_name"]
+    else:
+        assert rig.bot.data["clips"][key()]["file_name"] == "a.mp4"
+    rig.routes[f"GET /api/status/{JOB}"] = httpx.Response(404, json={})
+    fake = FakeDrive()
+    monkeypatch.setattr(drive_rclone.Rclone, "from_env", classmethod(lambda cls, env=None, runner=None: fake))
+    async def go():
+        await pq.patch(key(), {"action": "upload_now"})
+        await rig.settle()
+    run(go())
+    assert fake.copied == ["remote:out/a/1.mp4/a.mp4"]
+    assert form_of(rig.uploads()[0])["video"] == "FROMDRIVE" and pq.get_item(key())["state"] == "uploaded"
 
 
 def test_local_file_wins_over_drive(rig, monkeypatch):
@@ -555,7 +587,7 @@ def test_missing_drive_module_fails_clearly(rig, monkeypatch):
 def test_drive_fetch_errors_become_the_failure_text(rig, monkeypatch):
     seed(rig)
     rig.routes[f"GET /api/status/{JOB}"] = httpx.Response(404, json={})
-    def fetch_clip(path, dest):
+    def fetch_clip(path, dest, name=None):
         raise RuntimeError("rclone said no")
     monkeypatch.setitem(sys.modules, "silentshorts.integrations.drive_rclone", types.SimpleNamespace(fetch_clip=fetch_clip))
     async def go():

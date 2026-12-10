@@ -2021,7 +2021,7 @@ class IntakeBot:
             got = await self._fetch_clip(c, clip) if clip else None  # fresh signature
             drive_path = (rec.get("source") or {}).get("drive_output_path")
             if got is None and drive_path:
-                got, why = await self._drive_clip(drive_path)
+                got, why = await self._drive_clip(drive_path, self._clip_name(rec))
                 if why:
                     result["error"] = why
             if got:
@@ -2068,8 +2068,15 @@ class IntakeBot:
             await self._show_clip(c, key, rec)
             await self._unkeep(c, key, rec)   # no automatic retry: the file is free to go
 
-    async def _drive_clip(self, path):
-        """((bytes, file name), None) of a clip fetched from Drive, or (None, why)."""
+    @staticmethod
+    def _clip_name(rec):
+        """The clip's file name in its Drive folder, as the queue stored it."""
+        name = rec.get("file_name") or os.path.basename(urlsplit(rec.get("video_url") or "").path)
+        return name or None
+
+    async def _drive_clip(self, path, name=None):
+        """((bytes, file name), None) of a clip fetched from Drive, or (None, why).
+        ``path`` is the clip's Drive folder and ``name`` the file in it."""
         try:
             drive = importlib.import_module("silentshorts.integrations.drive_rclone")
         except ImportError:
@@ -2077,7 +2084,7 @@ class IntakeBot:
 
         def fetch():
             with tempfile.TemporaryDirectory() as folder:
-                local = drive.fetch_clip(path, folder)
+                local = drive.fetch_clip(path, folder, name=name)
                 if os.path.getsize(local) > UPLOAD_LIMIT:
                     raise ValueError("the clip is larger than 100 MB")
                 with open(local, "rb") as f:
@@ -2145,6 +2152,7 @@ class IntakeBot:
                "source": source.as_dict(), "category_id": pq.default_category(), "language": None,
                "privacy": None, "attempts": 0, "forced_private": False, "requested_privacy": None,
                "video_url": clip.get("video_url") if isinstance(clip.get("video_url"), str) else None}
+        rec["file_name"] = self._clip_name(rec)
         rec.update(explain(clip))
         self.data["clips"][key] = rec
         return True
