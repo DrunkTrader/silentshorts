@@ -1,0 +1,20 @@
+# systemd user unit: ~/.config/systemd/user/drive-inbox.service
+# systemctl --user daemon-reload && systemctl --user enable --now drive-inbox
+# loginctl enable-linger "$USER"   # keep it running after you log out
+[Unit]
+Description=SilentShorts Drive inbox watcher
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/silentshorts
+EnvironmentFile=%h/silentshorts/.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/silentshorts/.venv/bin/python -m silentshorts.integrations.drive_inbox
+Restart=on-failure
+RestartSec=30
+KillSignal=SIGTERM
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target
