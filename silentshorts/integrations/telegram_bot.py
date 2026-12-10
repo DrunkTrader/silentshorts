@@ -11,6 +11,7 @@ import copy
 import json
 import logging
 import os
+import importlib
 import random
 import re
 import tempfile
@@ -20,6 +21,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from silentshorts.integrations import publish_queue as pq
 from silentshorts.layouts import tweet_card_config as card_cfg
 from silentshorts.pipeline import jsonfile
 from silentshorts.render.hooks import HOOK_STYLES
@@ -32,9 +34,10 @@ log = logging.getLogger("telegram_bot")
 TG = "https://api.telegram.org"
 FILE_LIMIT = 20 * 1024 * 1024    # Bot API: getFile downloads
 SEND_LIMIT = 50 * 1024 * 1024    # Bot API: uploads
+UPLOAD_LIMIT = 100 * 1024 * 1024  # the YouTube receiver refuses more
 PLATFORMS = ("tiktok", "instagram", "youtube")
 # State file sections besides offset/jobs (docs/telegram-bot.md has the shape).
-STATE_KEYS = ("panels", "presets", "default_preset", "awaiting", "job_settings", "clips")
+STATE_KEYS = ("panels", "presets", "default_preset", "awaiting", "job_settings", "clips", "queue")
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.I)
 
 HELP = (
@@ -664,7 +667,7 @@ class IntakeBot:
             os.makedirs(os.path.dirname(os.path.abspath(self.state_path)), exist_ok=True)
             for key, cap in (("job_settings", 200), ("clips", 500)):
                 for old in list(self.data[key])[:-cap]:
-                    if self.data[key][old].get("state") != "scheduled":   # never drop a pending upload
+                    if self.data[key][old].get("state") not in ("scheduled", "pending", "uploading"):   # never drop a pending upload
                         del self.data[key][old]
             jsonfile.write_json_atomic(self.state_path,
                                        {"offset": self.offset, "jobs": self.jobs, **self.data})
@@ -1665,6 +1668,8 @@ class IntakeBot:
             [_btn("⌨️ Type date/time", f"qt:{key}")], [_btn("« Back", f"qb:{key}")]]
 
     async def _show_clip(self, c, key, rec):
+        if rec.get("msg") is None:   # a Drive clip has no Telegram message
+            return
         job_id = key.rsplit(":", 1)[0]
         markup = {"inline_keyboard": self.clip_keyboard(job_id, rec["i"], rec)}
         if rec.get("kind") == "caption":
@@ -1689,7 +1694,10 @@ class IntakeBot:
         if head.startswith("q"):
             return await self._schedule_action(c, chat_id, mid, head, extra, key, rec)
         if head == "k":
-            rec["state"] = "skipped"
+            try:
+                pq.move(rec, "skip")
+            except pq.BadTransition as e:
+                return str(e)
             rec.pop("at", None)
         elif head == "t":
             self.data["awaiting"][str(chat_id)] = {"kind": "title", "key": key}
@@ -1700,9 +1708,8 @@ class IntakeBot:
         else:
             if not self.n8n_url:
                 return "Upload is off on this server."
-            rec["state"] = "uploading"   # also "⏫ Upload now" on a scheduled clip
-            rec.pop("at", None)
-            self._spawn(self._upload(key))
+            if (why := self.begin_upload(key)):   # also "⏫ Upload now" on a scheduled clip
+                return why
         self._save()
         await self._show_clip(c, key, rec)
         return "Uploading…" if head == "u" else "Skipped."
@@ -1746,8 +1753,7 @@ class IntakeBot:
             self._save()
             await self._show_clip(c, key, rec)
             # A day of slack past the run: the API deletes job files after 24 h.
-            status, _ = await self._api(c, "POST", self._keep_path(key, rec),
-                                        json={"until": (when + timedelta(days=1)).isoformat()})
+            status = await self._keep(c, key, rec, when)
             warn = ("" if status == 200 else "\n⚠️ Could not protect the file from cleanup; "
                                              "it may be deleted after 24 h.")
             await self._edit(c, chat_id, mid,
@@ -1771,6 +1777,12 @@ class IntakeBot:
     @staticmethod
     def _keep_path(key, rec):
         return f"/api/jobs/{key.rsplit(':', 1)[0]}/clips/{rec['i']}/keep"
+
+    async def _keep(self, c, key, rec, when):
+        """Protect a scheduled clip's file from cleanup for a day past ``when``."""
+        status, _ = await self._api(c, "POST", self._keep_path(key, rec),
+                                    json={"until": (when + timedelta(days=1)).isoformat()})
+        return status
 
     async def _unkeep(self, c, key, rec):
         """Drop the cleanup protection a schedule set (best effort)."""
@@ -1809,7 +1821,7 @@ class IntakeBot:
         if not self.n8n_url:
             return
         now = self.now()
-        due = []
+        due, capped = [], None
         for key, rec in self.data["clips"].items():
             if rec.get("state") != "scheduled":
                 continue
@@ -1820,12 +1832,16 @@ class IntakeBot:
             except (TypeError, ValueError):   # unreadable time: run it rather than keep it forever
                 at, late, ready = None, False, True
             if ready:
+                if (capped := pq.reserve_upload(self.data["queue"], now)):
+                    break   # stays scheduled; the next UTC day picks it up
                 # Moved off "scheduled" before any await: no second tick or press can start it.
-                rec["state"] = "uploading"
-                rec.pop("at", None)
+                pq.move(rec, "start")
+                self._mark_started(rec)
                 if late:
                     rec["late"] = f"⏰ Ran late: it was scheduled for {self._local(at)}."
                 due.append(key)
+        if capped:
+            await self._cap_notice(now, capped)
         if not due:
             return
         self._save()
@@ -1833,6 +1849,16 @@ class IntakeBot:
             for key in due:
                 await self._show_clip(c, key, self.data["clips"][key])
                 self._spawn(self._upload(key))
+
+    async def _cap_notice(self, now, why):
+        """Say once per UTC day that the daily cap holds scheduled uploads back."""
+        day = pq.utc_day(now)
+        if self.data["queue"].get("cap_notice") == day:
+            return
+        self.data["queue"]["cap_notice"] = day
+        self._save()
+        log.warning("scheduled uploads held back: %s", why)
+        await self.notify(why + " Scheduled clips wait for the next day.")
 
     async def _scheduler(self, stop, is_active):
         while not stop.is_set() and is_active():
@@ -1858,25 +1884,36 @@ class IntakeBot:
         """POST one clip to the n8n webhook (contract in docs/telegram-bot.md)."""
         rec = self.data["clips"][key]
         job_id, i = key.rsplit(":", 1)[0], rec["i"]
-        settings = clean_settings(self.data["job_settings"].get(job_id))
+        privacy = pq.resolve_privacy(rec, self.data["queue"], self.job_priv(key))
         result = {"ok": False, "error": "could not read the clip from SilentShorts"}
         async with self.client_factory() as c:
             status, body = await self._api(c, "GET", f"/api/status/{job_id}")
             clips = ((body.get("result") or {}).get("clips") or []) if status == 200 else []
             clip = clips[i] if i < len(clips) else None
             got = await self._fetch_clip(c, clip) if clip else None  # fresh signature
+            drive_path = (rec.get("source") or {}).get("drive_output_path")
+            if got is None and drive_path:
+                got, why = await self._drive_clip(drive_path)
+                if why:
+                    result["error"] = why
             if got:
-                desc = (clip.get("video_description_for_instagram")
-                        or clip.get("video_description_for_tiktok") or rec["title"])[:5000]
-                tags = ",".join(dict.fromkeys(re.findall(r"#(\w+)", desc)))
+                desc = rec.get("description")
+                if desc is None:
+                    desc = ((clip or {}).get("video_description_for_instagram")
+                            or (clip or {}).get("video_description_for_tiktok") or rec["title"])[:5000]
+                tags = ",".join(rec["tags"] if isinstance(rec.get("tags"), list)
+                                else dict.fromkeys(re.findall(r"#(\w+)", desc)))
+                form = {"title": rec["title"][:TITLE_CHARS], "description": desc, "tags": tags,
+                        "privacy": privacy, "job_id": job_id, "clip_index": str(i)}
+                if rec.get("category_id"):
+                    form["category"] = str(rec["category_id"])
+                if rec.get("language"):
+                    form["language"] = str(rec["language"])
                 try:
                     r = await c.post(
                         self.n8n_url, timeout=600,
                         headers={"X-SilentShorts-Secret": self.n8n_secret},
-                        data={"title": rec["title"][:TITLE_CHARS], "description": desc,
-                              "tags": tags, "privacy": settings["priv"],
-                              "job_id": job_id, "clip_index": str(i)},
-                        files={"video": (got[1], got[0], "video/mp4")})
+                        data=form, files={"video": (got[1], got[0], "video/mp4")})
                     try:
                         result = r.json()
                     except ValueError:
@@ -1887,13 +1924,127 @@ class IntakeBot:
                     log.warning("n8n upload failed: %s", self._safe(e))
                     result = {"ok": False, "error": "n8n did not answer (timeout or network)"}
             if result.get("ok") is True:
-                rec.update(state="uploaded", youtube_url=str(result.get("youtube_url") or "")[:300],
-                           drive_link=str(result.get("drive_link") or "")[:300])
+                pq.move(rec, "succeed")
+                rec.pop("error", None)
+                rec.update(youtube_url=str(result.get("youtube_url") or "")[:300],
+                           drive_link=str(result.get("drive_link") or "")[:300],
+                           requested_privacy=str(result.get("requested_privacy") or privacy),
+                           forced_private=result.get("forced_private") is True)
+                if rec["forced_private"]:
+                    self.data["queue"]["forced_private_seen"] = True
+                    log.warning("YouTube kept clip %s private although %s was requested", key, privacy)
             else:
-                rec.update(state="failed", error=self._safe(result.get("error") or "unknown error")[:200])
+                pq.move(rec, "fail")
+                rec["error"] = self._safe(result.get("error") or "unknown error")[:200]
             self._save()
             await self._show_clip(c, key, rec)
             await self._unkeep(c, key, rec)   # no automatic retry: the file is free to go
+
+    async def _drive_clip(self, path):
+        """((bytes, file name), None) of a clip fetched from Drive, or (None, why)."""
+        try:
+            drive = importlib.import_module("silentshorts.integrations.drive_rclone")
+        except ImportError:
+            return None, "the clip is gone from this server and Drive fetch is not installed"
+
+        def fetch():
+            with tempfile.TemporaryDirectory() as folder:
+                local = drive.fetch_clip(path, folder)
+                if os.path.getsize(local) > UPLOAD_LIMIT:
+                    raise ValueError("the clip is larger than 100 MB")
+                with open(local, "rb") as f:
+                    return f.read(), os.path.basename(local) or "clip.mp4"
+        try:
+            return await asyncio.to_thread(fetch), None
+        except Exception as e:
+            log.warning("drive fetch failed: %s", self._safe(e))
+            return None, f"could not fetch the clip from Drive: {self._safe(e)}"[:200]
+
+    # --- publish queue (shared with the dashboard through publish_queue) -------
+    @property
+    def uploads_enabled(self) -> bool:
+        return bool(self.n8n_url)
+
+    def job_priv(self, key):
+        """The Telegram panel's privacy for the clip's job, or None when it has no panel."""
+        raw = self.data["job_settings"].get(key.rsplit(":", 1)[0])
+        return clean_settings(raw)["priv"] if raw else None
+
+    def when_error(self, when) -> Optional[str]:
+        return check_when(when, self.now())
+
+    def _mark_started(self, rec):
+        rec.pop("at", None)
+        rec["attempts"] = int(rec.get("attempts") or 0) + 1
+
+    def begin_upload(self, key) -> Optional[str]:
+        """Reserve a slot of today's cap, mark the clip uploading and start it.
+        Returns why it cannot, else None. No await: nothing can start it twice."""
+        rec = self.data["clips"][key]
+        try:
+            pq.next_state(pq.state_of(rec), "upload_now")
+        except pq.BadTransition as e:
+            return str(e)
+        if (why := pq.reserve_upload(self.data["queue"], self.now())):
+            return why
+        pq.move(rec, "upload_now")
+        self._mark_started(rec)
+        rec.pop("late", None)
+        self._spawn(self._upload(key))
+        return None
+
+    def reconcile(self) -> int:
+        """An upload cut off by a restart has no outcome we can know: mark it failed."""
+        stale = [r for r in self.data["clips"].values() if pq.state_of(r) == "uploading"]
+        for rec in stale:
+            pq.move(rec, "interrupt")
+            rec["error"] = "interrupted"
+        if stale:
+            self._save()
+            log.warning("%d upload(s) were interrupted by a restart; marked failed", len(stale))
+        return len(stale)
+
+    def enqueue_clip(self, job_id, i, clip, source) -> bool:
+        """Add one finished clip as a pending item unless it is already there."""
+        key = f"{job_id}:{i}"
+        if key in self.data["clips"]:
+            return False
+        title = clip.get("video_title_for_youtube_short") or f"Clip {i + 1}"
+        desc = (clip.get("video_description_for_instagram")
+                or clip.get("video_description_for_tiktok") or title)[:5000]
+        rec = {"chat": None, "i": i, "title": title[:TITLE_CHARS], "link": None, "state": "pending",
+               "description": desc, "tags": list(dict.fromkeys(re.findall(r"#(\w+)", desc))),
+               "source": source.as_dict(), "category_id": pq.default_category(), "language": None,
+               "privacy": None, "attempts": 0, "forced_private": False, "requested_privacy": None,
+               "video_url": clip.get("video_url") if isinstance(clip.get("video_url"), str) else None}
+        rec.update(explain(clip))
+        self.data["clips"][key] = rec
+        return True
+
+    async def notify(self, text):
+        """A short message to every allowed chat; never raises."""
+        try:
+            async with self.client_factory() as c:
+                for chat in sorted(self.allowed):
+                    await self._say(c, chat, text)
+        except Exception as e:
+            log.warning("telegram notice failed: %s", self._safe(e))
+
+    async def after_change(self, key, protect_until=None, release=False):
+        """Bring the Telegram card and the cleanup protection in line after a dashboard edit."""
+        rec = self.data["clips"][key]
+        drive = (rec.get("source") or {}).get("drive_output_path")
+        try:
+            async with self.client_factory() as c:
+                await self._show_clip(c, key, rec)
+                if protect_until and not drive:
+                    rec["keep"] = True
+                    self._save()
+                    await self._keep(c, key, rec, protect_until)
+                elif release:
+                    await self._unkeep(c, key, rec)
+        except Exception as e:
+            log.warning("queue change not mirrored to telegram: %s", self._safe(e))
 
     # --- cancelling jobs ------------------------------------------------
     # callback_data "cj|cy|cn:<where>:<job id>": ask, yes, no. <where> is "s" for
@@ -2177,6 +2328,8 @@ class IntakeBot:
     async def run(self, stop: asyncio.Event, is_active: Callable[[], bool] = lambda: True):
         """Never raises. Stops when `stop` is set or the instance drains."""
         delay, conflict_logged = 1.0, False
+        self.reconcile()
+        pq.register(self)
         self._spawn(self._scheduler(stop, is_active))   # first check now: runs uploads missed while down
         try:
             async with self.client_factory() as c:
@@ -2207,6 +2360,7 @@ class IntakeBot:
                         await self.sleep(delay + random.random())
                         delay = min(60.0, delay * 2)
         finally:
+            pq.unregister(self)
             for t in list(self._tasks):
                 t.cancel()
 
