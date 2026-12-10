@@ -24,6 +24,7 @@ import httpx
 from silentshorts.integrations import publish_queue as pq
 from silentshorts.integrations import queue_panel as qp
 from silentshorts.layouts import tweet_card_config as card_cfg
+from silentshorts.layouts import tweet_card_fonts as card_fonts
 from silentshorts.pipeline import jsonfile
 from silentshorts.render.hooks import HOOK_STYLES
 from silentshorts.render.subtitles import CAPTION_PRESETS
@@ -46,8 +47,9 @@ HELP = (
     "to queue it, and I send the clips back here.\n"
     "You can also send a video file up to 20 MB; for bigger videos send a link.\n\n"
     "Tweet Card layout: the panel gets a Tweet card details button (headline, footer, date, stats, "
-    "name, handle, badge, avatar). All of it is optional; Start or Skip uses your saved card and "
-    "random stats.\n\n"
+    "name, handle, badge, avatar) with Style (highlight mode and colour, stats row, badge colour, menu "
+    "dots) and Fonts (one per part) sub-menus, the same fields as the dashboard. All of it is optional; "
+    "Start or Skip uses your saved card and random stats.\n\n"
     "Timestamps (panel button): Part of video, where the AI picks clips only inside start-end, or "
     "Exact clips, one clip per range and no AI picking. Write 1:05-1:40, 65-100, 1m5s-1m40s, "
     "from 2:10 or to 7:40; several ranges with commas or new lines. Put them after the link to "
@@ -326,9 +328,18 @@ def clean_settings(s) -> dict:
 
 
 AVATAR_MAX = 5_000_000   # tweet_card.AVATAR_UPLOAD_MAX_BYTES; the API still has the last word
-TC_KEYS = {"headline": ("text",), "footer": ("enabled", "text"), "date": ("enabled", "text"),
-           "stats": ("retweets", "quote_tweets", "likes"),
-           "profile": ("name", "handle", "show_badge", "avatar")}
+TC_KEYS = {"headline": ("text", "highlight", "highlight_color", "font"),
+           "footer": ("enabled", "text", "font"), "date": ("enabled", "text", "font"),
+           "stats": ("enabled", "retweets", "quote_tweets", "likes", "font"),
+           "profile": ("name", "handle", "show_badge", "avatar", "badge_color", "show_menu_dots", "font"),
+           "captions": ("font",)}
+HIGHLIGHTS = ("auto", "marker", "none")
+TC_COLORS = {"yellow": "#FFD400", "red": "#FF3B30", "orange": "#FF9500", "green": "#34C759",
+             "blue": "#1D9BF0", "pink": "#FF2D87", "white": "#FFFFFF"}
+# Font picker: callback code -> (config section, label); the families come from tweet_card_fonts.
+TC_FONTS = {"fpf": ("profile", "Name and handle"), "fhl": ("headline", "Headline"),
+            "fst": ("stats", "Stats"), "fdt": ("date", "Date line"),
+            "fft": ("footer", "Footer"), "fcp": ("captions", "Captions")}
 TC_PROMPTS = {
     "hl": "Send the headline. Wrap words in **double stars** to colour that part yellow. "
           "Send auto for the clip's own headline (up to 200 characters).",
@@ -339,6 +350,18 @@ TC_PROMPTS = {
     "nm": "Send the display name (1 to 60 characters), or default.",
     "hd": "Send the handle, e.g. @yourchannel (the @ is added if missing), or default.",
     "av": "Send a photo or an image file for the avatar (up to 5 MB), or send default.",
+    "hc": "Send the highlight colour as #RRGGBB or a name (" + ", ".join(TC_COLORS) + "), or default.",
+    "bc": "Send the badge colour as #RRGGBB or a name (" + ", ".join(TC_COLORS) + "), or default.",
+    **{code: f"Send the font family for {label.lower()}: a bundled one ({', '.join(card_fonts.FAMILIES)}) "
+             "or a family installed on the server (up to 60 characters). Font files cannot be sent here. "
+             "Send default for the standard font."
+       for code, (_, label) in TC_FONTS.items()},
+}
+TC_CYCLES = {   # tc:<code> button -> (section, key, values in the order the button steps through)
+    "vb": ("profile", "show_badge", (None, True, False)),
+    "hm": ("headline", "highlight", (None, *HIGHLIGHTS[1:], HIGHLIGHTS[0])),
+    "so": ("stats", "enabled", (None, False, True)),
+    "md": ("profile", "show_menu_dots", (None, False, True)),
 }
 _HANDLE_RE = re.compile(r"^@\w{1,39}$")
 def clean_tc(raw) -> dict:
@@ -355,17 +378,28 @@ def clean_tc(raw) -> dict:
             except card_cfg.ConfigError:
                 continue
             value = part[k]
-            if sec == "stats" and (not isinstance(value, str) or parse_stat(value) is None):
+            if sec == "stats" and k in ("retweets", "quote_tweets", "likes") and (
+                    not isinstance(value, str) or parse_stat(value) is None):
                 continue
             out.setdefault(sec, {})[k] = value
     return out
+def _tc_part(tc, sec) -> dict:
+    return {k: v for k, v in (tc.get(sec) or {}).items() if k != "font"}
 def tc_names(tc) -> list:
-    p, names = tc.get("profile") or {}, []
-    if "text" in (tc.get("headline") or {}):
-        names.append("headline")
-    names += [sec for sec in ("footer", "date", "stats") if tc.get(sec)]
-    return names + [n for k, n in (("name", "name"), ("handle", "handle"), ("show_badge", "badge"),
-                                   ("avatar", "avatar")) if k in p]
+    p, h, st = tc.get("profile") or {}, tc.get("headline") or {}, tc.get("stats") or {}
+    names = [n for k, n in (("text", "headline"), ("highlight", "highlight"),
+                            ("highlight_color", "highlight colour")) if k in h]
+    names += [sec for sec in ("footer", "date") if _tc_part(tc, sec)]
+    if set(st) & {"retweets", "quote_tweets", "likes"}:
+        names.append("stats")
+    if "enabled" in st:
+        names.append("stats row")
+    names += [n for k, n in (("name", "name"), ("handle", "handle"), ("show_badge", "badge"),
+                             ("badge_color", "badge colour"), ("show_menu_dots", "menu dots"),
+                             ("avatar", "avatar")) if k in p]
+    if any("font" in (tc.get(sec) or {}) for sec, _ in TC_FONTS.values()):
+        names.append("fonts")
+    return names
 def tc_line(s) -> str:
     names = tc_names(s["tc"])
     return "Tweet card: " + (", ".join(names) + " changed" if names else "defaults")
@@ -388,13 +422,13 @@ def tc_apply(tc, field, text) -> dict:
     new, text = copy.deepcopy(tc), " ".join(str(text).split())
     word = text.lower()
     if field == "hl":
-        _tc_drop(new, "headline")
+        _tc_drop(new, "headline", "text")
         if word not in ("auto", "default"):
             if len(text) > 200:
                 raise ValueError("That headline is over 200 characters.")
             _tc_put(new, "headline", text=text)
     elif field == "ft":
-        _tc_drop(new, "footer")
+        _tc_drop(new, "footer", "enabled", "text")
         if word == "off":
             _tc_put(new, "footer", enabled=False)
         elif word != "default":
@@ -402,7 +436,7 @@ def tc_apply(tc, field, text) -> dict:
                 raise ValueError("That footer is over 80 characters.")
             _tc_put(new, "footer", text=text)
     elif field == "dt":
-        _tc_drop(new, "date")
+        _tc_drop(new, "date", "enabled", "text")
         if word == "off":
             _tc_put(new, "date", enabled=False)
         elif word != "default":
@@ -410,7 +444,7 @@ def tc_apply(tc, field, text) -> dict:
                 raise ValueError("That date line is over 80 characters.")
             _tc_put(new, "date", enabled=True, text="auto" if word == "auto" else text)
     elif field == "st":
-        _tc_drop(new, "stats")
+        _tc_drop(new, "stats", "retweets", "quote_tweets", "likes")
         if word not in ("random", "default"):
             vals = [parse_stat(v) for v in re.split(r"[\s/|;]+", text) if v]
             if len(vals) != 3 or None in vals:
@@ -433,6 +467,21 @@ def tc_apply(tc, field, text) -> dict:
             _tc_put(new, "profile", handle=handle)
     elif field == "av":
         _tc_drop(new, "profile", "avatar")
+    elif field in ("hc", "bc"):
+        sec, key = ("headline", "highlight_color") if field == "hc" else ("profile", "badge_color")
+        _tc_drop(new, sec, key)
+        if word != "default":
+            color = TC_COLORS.get(word) or "#" + text.lstrip("#").upper()
+            if not re.fullmatch(r"#[0-9A-F]{6}", color):
+                raise ValueError("A colour is #RRGGBB, like #FFD400, or one of: " + ", ".join(TC_COLORS) + ".")
+            _tc_put(new, sec, **{key: color})
+    elif field in TC_FONTS:
+        sec = TC_FONTS[field][0]
+        _tc_drop(new, sec, "font")
+        if word != "default":
+            if len(text) > 60 or "/" in text or "\\" in text or text.lower().endswith(card_cfg.FONT_EXTENSIONS):
+                raise ValueError("Send a font family name (up to 60 characters). Font files cannot be set here.")
+            _tc_put(new, sec, font={"family": text})
     try:
         card_cfg.validate_untrusted(new)
     except card_cfg.ConfigError as e:
@@ -873,25 +922,52 @@ class IntakeBot:
         tc = s["tc"]
         p = tc.get("profile") or {}
         def mode(sec):
-            part = tc.get(sec) or {}
+            part = _tc_part(tc, sec)
             if not part:
                 return "default"
             if part.get("enabled") is False:
                 return "off"
             return "auto" if part.get("text") == "auto" else "custom"
         badge = {None: "default", True: "on", False: "off"}[p.get("show_badge")]
+        counts = set(tc.get("stats") or {}) & {"retweets", "quote_tweets", "likes"}
         rows = [[_btn(f"Headline: {'custom' if 'text' in (tc.get('headline') or {}) else 'auto'}", "tw:hl"),
                  _btn(f"Footer: {mode('footer')}", "tw:ft")],
                 [_btn(f"Date: {mode('date')}", "tw:dt"),
-                 _btn(f"Stats: {'custom' if tc.get('stats') else 'random'}", "tw:st")],
+                 _btn(f"Stats: {'custom' if counts else 'random'}", "tw:st")],
                 [_btn(f"Name: {p.get('name', 'default')}"[:40], "tw:nm"),
                  _btn(f"Handle: {p.get('handle', 'default')}"[:40], "tw:hd")],
                 [_btn(f"Verified badge: {badge}", "tc:vb"),
-                 _btn(f"Avatar: {'set' if p.get('avatar') else 'default'}", "tw:av")]]
+                 _btn(f"Avatar: {'set' if p.get('avatar') else 'default'}", "tw:av")],
+                [_btn("🎨 Style", "m:tcs"), _btn("🔤 Fonts", "m:tcf")]]
         if tc:
             rows.append([_btn("↩️ Reset to defaults", "tc:reset"), _btn("⭐ Save as my default", "tc:save")])
         return rows + [[_btn("▶️ Start", "go"), _btn("⏭ Skip, use defaults", "tk")], [_btn("« Back", "m:")]]
-
+    @staticmethod
+    def tc_style_keyboard(s):
+        tc = s["tc"]
+        p, h, st = tc.get("profile") or {}, tc.get("headline") or {}, tc.get("stats") or {}
+        flag = lambda v: {None: "default", True: "on", False: "off"}[v]
+        return [[_btn(f"Highlight: {h.get('highlight', 'default')}", "tc:hm"),
+                 _btn(f"Highlight colour: {h.get('highlight_color', 'default')}", "tw:hc")],
+                [_btn(f"Stats row: {flag(st.get('enabled'))}", "tc:so"),
+                 _btn(f"Menu dots: {flag(p.get('show_menu_dots'))}", "tc:md")],
+                [_btn(f"Badge colour: {p.get('badge_color', 'default')}", "tw:bc")],
+                [_btn("« Back", "m:tc")]]
+    @staticmethod
+    def tc_fonts_keyboard(s):
+        rows = [_btn(f"{label}: {((s['tc'].get(sec) or {}).get('font') or {}).get('family', 'default')}"[:40],
+                     f"tf:{code}") for code, (sec, label) in TC_FONTS.items()]
+        return _rows(rows, 2) + [[_btn("« Back", "m:tc")]]
+    @staticmethod
+    def tc_font_keyboard(s, code):
+        sec = TC_FONTS[code][0]
+        now = ((s["tc"].get(sec) or {}).get("font") or {}).get("family")
+        rows = [[_btn(("✓ " if now is None else "") + f"Default ({card_fonts.default_family(sec)})", f"tf:{code}:d")]]
+        rows += [[_btn(("✓ " if now == fam else "") + fam, f"tf:{code}:{n}")]
+                 for n, fam in enumerate(card_fonts.FAMILIES)]
+        if now is not None and now not in card_fonts.FAMILIES:
+            rows.append([_btn(f"✓ {now}"[:40], f"tf:{code}:x")])
+        return rows + [[_btn("⌨️ Type a family name", f"tw:{code}")], [_btn("« Back", "m:tcf")]]
     @staticmethod
     def option_keyboard(s, key):
         opts = {**OPTIONS, **SPLIT_OPTIONS}
@@ -1021,6 +1097,7 @@ class IntakeBot:
                 kb = self.option_keyboard(s, arg)
             else:
                 kb = {"spl": lambda: self.split_keyboard(s), "tc": lambda: self.tc_keyboard(s),
+                      "tcs": lambda: self.tc_style_keyboard(s), "tcf": lambda: self.tc_fonts_keyboard(s),
                       "ts": lambda: self.ts_keyboard(s), "src": self.source_keyboard}.get(arg, lambda: self.panel_keyboard(s))()
             await self._keys(c, chat_id, mid, kb)
         elif head == "s":
@@ -1089,6 +1166,8 @@ class IntakeBot:
             await self._say(c, chat_id, TC_PROMPTS[arg])
         elif head == "tc":
             return await self._tc_action(c, chat_id, mid, panel, arg)
+        elif head == "tf":
+            return await self._tc_font(c, chat_id, mid, panel, arg)
         elif head == "ts":
             if arg != "c":
                 return None
@@ -1142,11 +1221,15 @@ class IntakeBot:
 
     async def _tc_action(self, c, chat_id, mid, panel, arg):
         s = panel["s"]
-        if arg == "vb":
-            nxt = {None: True, True: False, False: None}[(s["tc"].get("profile") or {}).get("show_badge")]
-            _tc_drop(s["tc"], "profile", "show_badge")
+        back = self.tc_keyboard(s)
+        if arg in TC_CYCLES:
+            sec, key, order = TC_CYCLES[arg]
+            cur = (s["tc"].get(sec) or {}).get(key)
+            nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else order[0]
+            _tc_drop(s["tc"], sec, key)
             if nxt is not None:
-                _tc_put(s["tc"], "profile", show_badge=nxt)
+                _tc_put(s["tc"], sec, **{key: nxt})
+            back = self.tc_style_keyboard(s) if arg != "vb" else back
         elif arg == "reset":
             s["tc"] = {}
         elif arg == "save":
@@ -1155,7 +1238,29 @@ class IntakeBot:
             return None
         panel.pop("note", None)
         self._save()
-        await self._redraw(c, chat_id, mid, panel, self.tc_keyboard(s))
+        await self._redraw(c, chat_id, mid, panel, back)
+        return None
+    async def _tc_font(self, c, chat_id, mid, panel, arg):
+        """tf:<code> opens a role's font picker, tf:<code>:<n|d> sets it."""
+        code, _, pick = arg.partition(":")
+        if code not in TC_FONTS:
+            return None
+        s, sec = panel["s"], TC_FONTS[code][0]
+        if pick:
+            if pick == "d":
+                family = None
+            elif pick.isdigit() and int(pick) < len(card_fonts.FAMILIES):
+                family = card_fonts.FAMILIES[int(pick)]
+            else:
+                return None
+            _tc_drop(s["tc"], sec, "font")
+            if family:
+                _tc_put(s["tc"], sec, font={"family": family})
+            panel.pop("note", None)
+            self._save()
+            await self._redraw(c, chat_id, mid, panel, self.tc_font_keyboard(s, code))
+            return "Font set." if family else "Default font."
+        await self._keys(c, chat_id, mid, self.tc_font_keyboard(s, code))
         return None
     async def _tc_save(self, c, tc):
         if not tc:

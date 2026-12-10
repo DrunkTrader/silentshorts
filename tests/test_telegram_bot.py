@@ -1956,7 +1956,7 @@ def test_old_presets_load_and_unknown_keys_are_dropped():
     old = {k: v for k, v in tb.DEFAULTS.items() if k != "tc"}
     assert tb.clean_settings(old)["tc"] == {}
     messy = {**old, "lay": "tweet_card", "tc": {
-        "headline": {"text": "hi", "bogus": 1, "highlight": "none"}, "nope": {"a": 1},
+        "headline": {"text": "hi", "bogus": 1, "size": 40}, "nope": {"a": 1},
         "stats": {"likes": "lots", "retweets": "1K"}, "profile": {"avatar": "../etc", "name": "N"},
         "footer": "not a dict"}}
     assert tb.clean_settings(messy)["tc"] == {"headline": {"text": "hi"}, "stats": {"retweets": "1K"},

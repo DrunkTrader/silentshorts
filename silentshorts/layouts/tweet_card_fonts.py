@@ -27,6 +27,14 @@ BUNDLED = {
     "footer": Bundled("Liberation Serif", "LiberationSerif-Regular.ttf", "400"),
 }
 BY_FAMILY = {b.family.lower(): b for b in BUNDLED.values()}
+FAMILIES = tuple(dict.fromkeys(b.family for b in BUNDLED.values()))
+# The config section each font belongs to -> the role whose bundled font it falls back to.
+SECTION_ROLE = {"profile": "ui", "headline": "headline", "stats": "ui", "date": "ui",
+                "footer": "footer", "captions": "caption"}
+
+
+def default_family(section: str) -> str:
+    return BUNDLED[SECTION_ROLE[section]].family
 FONT_MIME = {".ttf": "font/ttf", ".otf": "font/otf", ".woff": "font/woff", ".woff2": "font/woff2"}
 
 

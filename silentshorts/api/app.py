@@ -4240,20 +4240,25 @@ async def tweet_card_avatar(request: Request, file: UploadFile = File(...)):
     return {"id": avatar_id, "url": f"{prefix}/{avatar_id}.png"}
 
 
-def _tweet_card_profile_view(saved):
-    return {"config": saved, "effective": tweet_card_cfg.effective(saved)}
+def _tweet_card_profile_view(saved, avatar_dir, prefix):
+    """The saved profile, what it renders as, and the URL of its avatar image (None
+    when there is none or the file has been pruned)."""
+    avatar = (saved.get("profile") or {}).get("avatar")
+    on_disk = avatar and os.path.isfile(os.path.join(avatar_dir, f"{avatar}.png"))
+    return {"config": saved, "effective": tweet_card_cfg.effective(saved),
+            "avatar_url": f"{prefix}/{avatar}.png" if on_disk else None}
 
 
 @app.get("/api/tweet-card/profile")
 async def tweet_card_profile_get(request: Request):
-    _avatar_dir, profile_path, _prefix = await _tweet_card_scope(request)
-    return _tweet_card_profile_view(_saved_tweet_card_profile(profile_path))
+    avatar_dir, profile_path, prefix = await _tweet_card_scope(request)
+    return _tweet_card_profile_view(_saved_tweet_card_profile(profile_path), avatar_dir, prefix)
 
 
 @app.put("/api/tweet-card/profile")
 async def tweet_card_profile_put(request: Request):
     """Replace the saved profile with the (partial) config in the body."""
-    avatar_dir, profile_path, _prefix = await _tweet_card_scope(request)
+    avatar_dir, profile_path, prefix = await _tweet_card_scope(request)
     try:
         body = await request.json()
     except ValueError:
@@ -4261,7 +4266,7 @@ async def tweet_card_profile_put(request: Request):
     saved = _tweet_card_checked(body, avatar_dir)
     os.makedirs(os.path.dirname(profile_path), exist_ok=True)
     write_json_atomic(profile_path, saved)
-    return _tweet_card_profile_view(saved)
+    return _tweet_card_profile_view(saved, avatar_dir, prefix)
 
 
 @app.post("/api/tweet-card/preview")

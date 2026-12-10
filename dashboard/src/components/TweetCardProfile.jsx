@@ -39,6 +39,7 @@ export default function TweetCardProfile() {
     setSaved(view.config || {});
     setDraft(view.config || {});
     setEffective(view.effective || {});
+    setAvatarUrl(view.avatar_url || '');
   }, []);
 
   useEffect(() => {
