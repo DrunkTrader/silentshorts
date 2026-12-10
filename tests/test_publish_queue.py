@@ -619,3 +619,83 @@ def test_a_drive_clip_without_a_telegram_message_does_not_break_the_tick(rig):
         await rig.settle()
     run(go())
     assert pq.get_item(key())["state"] == "uploaded"
+
+
+# --- HTTP endpoints -----------------------------------------------------------------
+UUID = "0f6c1b2a-3d4e-4f50-8a9b-0c1d2e3f4a5b"
+
+
+@pytest.fixture
+def api(rig, monkeypatch):
+    app_module = pytest.importorskip("silentshorts.api.app")
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(app_module, "BILLING_ENABLED", False)
+    monkeypatch.setitem(app_module.jobs, UUID, {
+        "status": "completed", "logs": [], "result": {"clips": [
+            {**CLIP, "video_url": f"/videos/{UUID}/a.mp4"}, {**CLIP, "video_url": f"/videos/{UUID}/b.mp4"}]}})
+    monkeypatch.setattr(app_module, "_assert_job_owner", _async_none)
+    return TestClient(app_module.app, raise_server_exceptions=False), app_module
+
+
+async def _async_none(*a, **k):
+    return None
+
+
+def test_endpoints_are_404_under_billing(api, monkeypatch):
+    client, app_module = api
+    monkeypatch.setattr(app_module, "BILLING_ENABLED", True)
+    assert client.get("/api/publish-queue").status_code == 404
+    assert client.put("/api/publish-queue/settings", json={"default_privacy": "public"}).status_code == 404
+    assert client.post("/api/publish-queue/enqueue", json={}).status_code == 404
+    assert client.post("/api/publish-queue/drive-status", json={"state": "idle"}).status_code == 404
+    assert client.patch(f"/api/publish-queue/{key()}", json={}).status_code == 404
+
+
+def test_endpoints_are_503_when_the_bot_is_off(api, rig):
+    client, _ = api
+    pq.unregister(rig.bot)
+    for call in (lambda: client.get("/api/publish-queue"),
+                 lambda: client.put("/api/publish-queue/settings", json={"default_privacy": "public"}),
+                 lambda: client.post("/api/publish-queue/enqueue", json={"job_id": UUID}),
+                 lambda: client.post("/api/publish-queue/drive-status", json={"state": "idle"}),
+                 lambda: client.patch(f"/api/publish-queue/{key()}", json={})):
+        r = call()
+        assert r.status_code == 503 and r.json() == {"detail": "bot not running"}
+
+
+def test_enqueue_list_patch_settings_round_trip(api, rig):
+    client, _ = api
+    body = {"job_id": UUID, "source": drive()}
+    assert client.post("/api/publish-queue/enqueue", json=body).json() == {"added": 2}
+    assert client.post("/api/publish-queue/enqueue", json=body).json() == {"added": 0}
+    listing = client.get("/api/publish-queue").json()
+    assert [i["id"] for i in listing["items"]] == [f"{UUID}:0", f"{UUID}:1"]
+    assert set(listing) == {"items", "settings", "drive"}
+    assert set(listing["items"][0]) == {
+        "id", "job_id", "clip_index", "title", "description", "tags", "category_id", "language",
+        "privacy", "effective_privacy", "publish_at", "state", "youtube_url", "forced_private",
+        "requested_privacy", "error", "attempts", "source", "video_url"}
+    assert listing["items"][0]["video_url"] == f"/videos/{UUID}/a.mp4"
+    when = (NOW0 + timedelta(hours=1)).isoformat()
+    r = client.patch(f"/api/publish-queue/{UUID}:0", json={"action": "schedule", "publish_at": when})
+    assert r.status_code == 200 and r.json()["state"] == "scheduled"
+    assert client.put("/api/publish-queue/settings", json={"default_privacy": "unlisted"}).json()[
+        "default_privacy"] == "unlisted"
+    assert client.get("/api/publish-queue").json()["items"][1]["effective_privacy"] == "unlisted"
+    assert client.post("/api/publish-queue/drive-status", json={"state": "processing"}).json() == {"ok": True}
+    assert client.get("/api/publish-queue").json()["drive"]["state"] == "processing"
+
+
+def test_endpoint_error_codes(api, rig):
+    client, _ = api
+    client.post("/api/publish-queue/enqueue", json={"job_id": UUID, "source": drive()})
+    url = f"/api/publish-queue/{UUID}:0"
+    assert client.patch("/api/publish-queue/nope:0", json={"title": "x"}).status_code == 404
+    assert client.patch(url, json={"privacy": "friends"}).status_code == 400
+    assert client.patch(url, json={"action": "unschedule"}).status_code == 409
+    assert client.patch(url, content=b"not json").status_code == 400
+    assert client.put("/api/publish-queue/settings", json={"default_privacy": "x"}).status_code == 400
+    assert client.post("/api/publish-queue/drive-status", json={"state": "x"}).status_code == 400
+    assert client.post("/api/publish-queue/enqueue", json={"job_id": "../etc", "source": drive()}).status_code == 400
+    assert client.post("/api/publish-queue/enqueue", json={"job_id": UUID, "source": {"kind": "x"}}).status_code == 400
+    assert client.post("/api/publish-queue/enqueue", json={"job_id": "1" * 8 + UUID[8:], "source": drive()}).status_code == 404

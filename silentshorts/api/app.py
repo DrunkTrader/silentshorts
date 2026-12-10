@@ -4870,6 +4870,79 @@ async def get_status(job_id: str, request: Request):
     }
 
 
+# --- publish queue (self-host): the dashboard's view of the Telegram bot's clip queue ---
+from silentshorts.integrations import publish_queue as _pq
+
+
+def _queue_guard() -> None:
+    if BILLING_ENABLED:
+        raise HTTPException(status_code=404, detail="Not found")
+    if not _pq.running():
+        raise HTTPException(status_code=503, detail="bot not running")
+
+
+async def _queue_body(request: Request):
+    try:
+        return await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="body must be JSON") from None
+
+
+def _queue_error(e: "_pq.QueueError") -> HTTPException:
+    return HTTPException(status_code=e.status, detail=str(e))
+
+
+@app.get("/api/publish-queue")
+async def publish_queue_list():
+    _queue_guard()
+    return _pq.view()
+
+
+@app.put("/api/publish-queue/settings")
+async def publish_queue_settings(request: Request):
+    _queue_guard()
+    body = await _queue_body(request)
+    try:
+        return _pq.set_settings(body)
+    except _pq.QueueError as e:
+        raise _queue_error(e) from None
+
+
+@app.post("/api/publish-queue/enqueue")
+async def publish_queue_enqueue(request: Request):
+    _queue_guard()
+    body = await _queue_body(request)
+    job_id = body.get("job_id") if isinstance(body, dict) else None
+    if not isinstance(job_id, str) or not _is_uuid_id(job_id):
+        raise HTTPException(status_code=400, detail="job_id is not valid")
+    status = await get_status(job_id, request)
+    clips = ((status.get("result") or {}).get("clips")) or []
+    try:
+        return {"added": await _pq.enqueue(job_id, body.get("source"), clips)}
+    except _pq.QueueError as e:
+        raise _queue_error(e) from None
+
+
+@app.post("/api/publish-queue/drive-status")
+async def publish_queue_drive_status(request: Request):
+    _queue_guard()
+    body = await _queue_body(request)
+    try:
+        return _pq.drive_status(body)
+    except _pq.QueueError as e:
+        raise _queue_error(e) from None
+
+
+@app.patch("/api/publish-queue/{item_id}")
+async def publish_queue_patch(item_id: str, request: Request):
+    _queue_guard()
+    body = await _queue_body(request)
+    try:
+        return await _pq.patch(item_id, body)
+    except _pq.QueueError as e:
+        raise _queue_error(e) from None
+
+
 def _locate_source_for_range(job_id: str, start=None, end=None):
     """``(path, piece_start)`` of the file to cut ``[start, end]`` (absolute
     source seconds) from; ``(None, 0.0)`` when none holds it.
