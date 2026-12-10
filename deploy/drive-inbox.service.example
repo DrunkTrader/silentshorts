@@ -7,9 +7,12 @@ After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/silentshorts
+# The directory the API runs in: the watcher copies clips from
+# <WorkingDirectory>/output/<job id>/ unless DRIVE_API_OUTPUT_DIR is set.
+WorkingDirectory=%h/<API_WORKING_DIRECTORY>
 EnvironmentFile=%h/silentshorts/.env
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONPATH=%h/silentshorts
 ExecStart=%h/silentshorts/.venv/bin/python -m silentshorts.integrations.drive_inbox
 Restart=on-failure
 RestartSec=30

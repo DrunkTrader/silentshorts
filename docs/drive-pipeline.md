@@ -5,7 +5,7 @@ back on Drive, and adds them to the shared publish queue. A small watcher
 process does this with [rclone](https://rclone.org); it is separate from the API.
 
 ```
-input_silentshorts/<anything>.mp4   ->  clips  ->  output_silentshorts/<video name>/
+input_silentshorts/<anything>.mp4   ->  clips  ->  output_silentshorts/<video name>-<id>/
                                      source moved to done_silentshorts/<same relative path>
 ```
 
@@ -45,7 +45,7 @@ reads or prints it.
 | --- | --- | --- |
 | `DRIVE_REMOTE` | `gdrive` | rclone remote name |
 | `DRIVE_INPUT` | `input_silentshorts` | folder watched for videos |
-| `DRIVE_OUTPUT` | `output_silentshorts` | clips go to `<DRIVE_OUTPUT>/<video name>/` |
+| `DRIVE_OUTPUT` | `output_silentshorts` | clips go to `<DRIVE_OUTPUT>/<video name>-<id>/`, where `<id>` is 6 hex characters derived from the Drive file id, so equal names in different folders never collide |
 | `DRIVE_DONE` | `done_silentshorts` | finished sources move here, same relative path |
 | `DRIVE_POLL_SECONDS` | `120` | wait between polls |
 | `DRIVE_MIN_AGE_SECONDS` | `120` | ignore files modified more recently |
@@ -53,15 +53,18 @@ reads or prints it.
 | `DRIVE_JOB_TIMEOUT_SECONDS` | `21600` | give up on one job after this long |
 | `DRIVE_MAX_ATTEMPTS` | `3` | failed attempts before a file is quarantined |
 | `DRIVE_API_BASE` | `http://127.0.0.1:$PORT` | the SilentShorts API |
-| `DRIVE_API_OUTPUT_DIR` | `output` | the API's output folder (clips are copied from `<dir>/<job id>/`) |
+| `DRIVE_API_OUTPUT_DIR` | `output` | the API's output folder, where finished jobs write `<job id>/`; a relative value is resolved from the watcher's working directory |
 | `DRIVE_STATE_DIR` | `.drive_inbox` | ledger and staging files |
 | `DRIVE_LAYOUT` | unset | layouts sent with every job (else the saved default) |
 | `DRIVE_TARGET_CLIPS` | unset | clip count sent with every job |
 | `RCLONE_BIN` | `rclone` | path to the rclone binary |
 
 The Tweet Card, layouts and other options come from the saved defaults; the
-watcher sends no `tweet_card` field. Start the watcher from the API's working
-directory, or set `DRIVE_API_OUTPUT_DIR` to the API's output folder.
+watcher sends no `tweet_card` field. The watcher copies each clip from
+`<DRIVE_API_OUTPUT_DIR>/<job id>/`, so it must see the same folder as the API:
+run it from the API's working directory (the example unit has a
+`WorkingDirectory=` placeholder for that), or set `DRIVE_API_OUTPUT_DIR` to the
+API's output folder as an absolute path.
 
 ## Crashes and failures
 
@@ -106,6 +109,5 @@ rclone remote with a faked API.
 - `API unreachable` or `API busy` in the log: the watcher waits and retries.
   The queue endpoints answer 503 while the Telegram bot is off.
 - `clip files are gone from the job folder`: the API output folder differs from
-  `DRIVE_API_OUTPUT_DIR`, or the job was pruned before the copy ran.
-- Two videos with the same name in different folders share one output folder;
-  rename one.
+  `DRIVE_API_OUTPUT_DIR` (or the unit's `WorkingDirectory=` is not the API's),
+  or the job was pruned before the copy ran.
