@@ -366,7 +366,8 @@ async def enqueue(job_id: str, source_raw, clips) -> int:
         bot._save()
         label = " ".join((source.name or source.kind).split())[:80]
         await bot.notify(f"{added} new clip{'s' if added != 1 else ''} from {label} "
-                         f"waiting in the publish queue. Schedule them in the dashboard.")
+                         f"waiting in the publish queue. Schedule them here or in the dashboard.",
+                         queue_button=True)
     return added
 
 

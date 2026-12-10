@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from silentshorts.integrations import publish_queue as pq
+from silentshorts.integrations import queue_panel as qp
 from silentshorts.layouts import tweet_card_config as card_cfg
 from silentshorts.pipeline import jsonfile
 from silentshorts.render.hooks import HOOK_STYLES
@@ -68,6 +69,9 @@ HELP = (
     "🗓 Schedule upload (under each clip) - send it to YouTube later; times are in "
     "TELEGRAM_TIMEZONE\n"
     "/scheduled - list scheduled YouTube uploads (each with ❌ cancel) and Upload-Post posts\n"
+    "/queue - the publish queue shared with the dashboard (Drive and Telegram clips): set a time, "
+    "visibility, approve, skip, upload now, retry, and Schedule all pending\n"
+    "/visibility [private|unlisted|public] - show or set the default visibility of queued videos\n"
     "/cancel <id> - cancel a scheduled post (to cancel a job, use /jobs or its 🛑 button)\n"
     "/help - this text"
 )
@@ -109,6 +113,8 @@ MAX_RANGES = 10      # app.CLIP_RANGES_MAX
 MAX_TIME = 172800
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")   # a library item id
 _JOB_RE = re.compile(r"^[A-Za-z0-9-]{1,48}$")
+QUEUE_ACTIONS = {"qk": "skip", "qu": "upload_now", "qr": "retry", "qe": "unschedule"}
+QUEUE_HEADS = frozenset({"ql", "qd", "qv", "qw", "qm", "qs", "qi", "qo", "vd", *QUEUE_ACTIONS})
 MAX_AHEAD = timedelta(days=60)      # scheduled uploads: furthest ahead
 LATE_AFTER = timedelta(minutes=2)   # a due upload started later than this says it ran late
 TICK_SECONDS = 30                   # scheduler check interval
@@ -802,7 +808,8 @@ class IntakeBot:
                   "/preset_delete": self._preset_delete,
                   "/preset_default": self._preset_default,
                   "/library": self._library, "/jobs": self._jobs,
-                  "/clips": self._clips}.get(name)
+                  "/clips": self._clips, "/queue": self._queue_cmd,
+                  "/visibility": self._visibility_cmd}.get(name)
             if fn:
                 return await fn(c, chat_id, rest)
             return await self._say(c, chat_id, self._help())
@@ -993,6 +1000,8 @@ class IntakeBot:
     async def _on_callback(self, c, chat_id, mid, data):
         """Returns the toast text for answerCallbackQuery (or None)."""
         head, _, arg = data.partition(":")
+        if head in QUEUE_HEADS:
+            return await self._queue_callback(c, chat_id, mid, head, arg)
         if head in ("u", "k", "t", "q", "qa", "qt", "qb", "qy", "qn", "qc", "qx"):
             return await self._clip_action(c, chat_id, mid, head, arg)
         if head == "ow":
@@ -1641,6 +1650,9 @@ class IntakeBot:
         elif st == "uploaded":
             drive = f" (Drive: {rec['drive_link']})" if rec.get("drive_link") else ""
             out += f"\n✅ On YouTube: {rec.get('youtube_url') or '?'}{drive}"
+            if rec.get("forced_private"):
+                out += (f"\n🔒 YouTube kept it private although {rec.get('requested_privacy') or 'public'} "
+                        "was requested.")
         elif st == "skipped":
             out += "\n⏭ Skipped"
         elif st == "failed":
@@ -1661,11 +1673,15 @@ class IntakeBot:
         return [[_btn("✅ Upload to YouTube", f"u:{k}"), _btn("⏭ Skip", f"k:{k}")],
                 [_btn("✏️ Edit title", f"t:{k}"), _btn("🗓 Schedule upload", f"q:{k}")]]
 
-    def schedule_keyboard(self, key, now):
-        # callback_data "qa:<code>:<key>"; "today 20:00" only while it is still ahead.
-        return [[_btn(label, f"qa:{code}:{key}")] for code, (label, _, _) in QUICK.items()
-                if quick_time(code, now, self.tz) > now] + [
-            [_btn("⌨️ Type date/time", f"qt:{key}")], [_btn("« Back", f"qb:{key}")]]
+    def quick_choices(self, now, make):
+        """One button per quick time that is still ahead ("today 20:00" drops out
+        after 20:00); ``make(code)`` gives its callback_data."""
+        return [[_btn(label, make(code))] for code, (label, _, _) in QUICK.items()
+                if quick_time(code, now, self.tz) > now]
+    def schedule_keyboard(self, key, now, back=None):
+        # callback_data "qa:<code>:<key>"
+        return self.quick_choices(now, lambda code: f"qa:{code}:{key}") + [
+            [_btn("⌨️ Type date/time", f"qt:{key}")], [_btn("« Back", back or f"qb:{key}")]]
 
     async def _show_clip(self, c, key, rec):
         if rec.get("msg") is None:   # a Drive clip has no Telegram message
@@ -1685,7 +1701,7 @@ class IntakeBot:
         # "qa" and "qy" carry "<choice or epoch>:<job id>:<index>", the others the key alone.
         extra, key = arg.partition(":")[::2] if head in ("qa", "qy") else ("", arg)
         rec = self.data["clips"].get(key)
-        if rec is None or rec.get("chat") != chat_id:
+        if rec is None or rec.get("chat") not in (None, chat_id):
             return "I do not know that clip any more."
         if rec.get("state") == "uploaded":
             return f"Already uploaded: {rec.get('youtube_url') or ''}".strip()
@@ -1723,7 +1739,7 @@ class IntakeBot:
         if head == "q":
             if rec.get("state") == "scheduled":
                 return "Already scheduled. Cancel the schedule first."
-            await self._keys(c, rec["chat"], rec["msg"], self.schedule_keyboard(key, self.now()))
+            await self._keys(c, chat_id, mid, self.schedule_keyboard(key, self.now()))
         elif head == "qb":
             await self._show_clip(c, key, rec)
         elif head == "qt":
@@ -1748,12 +1764,19 @@ class IntakeBot:
             if (err := check_when(when, self.now())):
                 await self._edit(c, chat_id, mid, f"Not scheduled: {err}")
                 return err
-            rec.update(state="scheduled", at=when.isoformat(), keep=True)
+            try:
+                pq.next_state(pq.state_of(rec), "schedule")
+            except pq.BadTransition as e:
+                await self._edit(c, chat_id, mid, f"Not scheduled: {e}")
+                return str(e)
+            drive = (rec.get("source") or {}).get("drive_output_path")
+            rec.update(state="scheduled", at=when.isoformat(), keep=not drive)
             rec.pop("late", None)
             self._save()
             await self._show_clip(c, key, rec)
-            # A day of slack past the run: the API deletes job files after 24 h.
-            status = await self._keep(c, key, rec, when)
+            # A day of slack past the run: the API deletes job files after 24 h; a
+            # Drive clip is fetched from Drive instead.
+            status = 200 if drive else await self._keep(c, key, rec, when)
             warn = ("" if status == 200 else "\n⚠️ Could not protect the file from cleanup; "
                                              "it may be deleted after 24 h.")
             await self._edit(c, chat_id, mid,
@@ -1803,7 +1826,7 @@ class IntakeBot:
 
     async def _typed_when(self, c, chat_id, key, text):
         rec = self.data["clips"].get(key or "")
-        if rec is None or rec.get("chat") != chat_id:
+        if rec is None or rec.get("chat") not in (None, chat_id):
             return await self._say(c, chat_id, "I do not know that clip any more.")
         again = " Press 🗓 Schedule upload again."
         try:
@@ -2021,12 +2044,14 @@ class IntakeBot:
         self.data["clips"][key] = rec
         return True
 
-    async def notify(self, text):
-        """A short message to every allowed chat; never raises."""
+    async def notify(self, text, queue_button=False):
+        """A short message to every allowed chat, with an Open queue button when
+        asked; never raises."""
+        markup = [[_btn("📋 Open queue", "ql:0")]] if queue_button else None
         try:
             async with self.client_factory() as c:
                 for chat in sorted(self.allowed):
-                    await self._say(c, chat, text)
+                    await self._say(c, chat, text, markup)
         except Exception as e:
             log.warning("telegram notice failed: %s", self._safe(e))
 
@@ -2287,7 +2312,7 @@ class IntakeBot:
         """(text, markup): this chat's scheduled YouTube uploads, then the
         Upload-Post posts when Upload-Post is configured."""
         mine = sorted(((k, r) for k, r in self.data["clips"].items()
-                       if r.get("state") == "scheduled" and r.get("chat") == chat_id),
+                       if r.get("state") == "scheduled" and r.get("chat") in (None, chat_id)),
                       key=lambda kr: kr[1].get("at") or "")
         parts, markup = [], []
         if mine:
@@ -2324,6 +2349,142 @@ class IntakeBot:
         await self._say(c, chat_id, "Cancelled." if status == 200
                         else f"Could not cancel: {self._detail(body)}")
 
+    # --- publish queue panel ---------------------------------------------
+    # Every read and write goes through publish_queue, as the dashboard's does, so
+    # a Drive item (no chat, no message) and a Telegram clip behave the same.
+    # callback_data: ql:<page>, qd|qm|qv|qw|qk|qu|qr|qe:<key>, qs:, qi:<start>,
+    # qo:<start>:<hours>, vd:<privacy>.
+    def queue_keyboard(self, items, page):
+        page, chunk = qp.page_of(items, page)
+        rows = [[_btn(f"{page * qp.PAGE + k + 1}. {i['title'][:28]}", f"qd:{i['id']}")]
+                for k, i in enumerate(chunk)]
+        nav = ([_btn("« Prev", f"ql:{page - 1}")] if page else []) + (
+            [_btn("Next »", f"ql:{page + 1}")] if page < qp.pages(len(items)) - 1 else [])
+        tail = [_btn("🔄 Refresh", f"ql:{page}")]
+        if any(i["state"] == "pending" for i in items):
+            tail.insert(0, _btn("📅 Schedule all pending", "qs:"))
+        return rows + ([nav] if nav else []) + [tail]
+    def queue_item_keyboard(self, item, page):
+        k, state = item["id"], item["state"]
+        rows = []
+        if qp.can(item, "schedule"):
+            rows.append([_btn("✅ Approve: pick a time" if state == "pending" else "🗓 Change time", f"qm:{k}")])
+        row = [_btn(label, f"{head}:{k}") for head, action, label in (
+            ("qr", "retry", "🔁 Retry"), ("qu", "upload_now", "⏫ Upload now"),
+            ("qe", "unschedule", "↩️ Unschedule"), ("qk", "skip", "⏭ Skip")) if qp.can(item, action)]
+        rows += _rows(row, 2)
+        if state in ("pending", "scheduled", "failed"):
+            rows.append([_btn(f"👁 {item['effective_privacy']} → {qp.next_privacy(item['effective_privacy'])}", f"qv:{k}")]
+                        + ([_btn("Follow default", f"qw:{k}")] if item["privacy"] else []))
+            rows.append([_btn("✏️ Edit title", f"t:{k}")])
+        return rows + [[_btn("« Queue", f"ql:{page}")]]
+    async def _queue_list(self, c, chat_id, mid, page, note=None):
+        items, settings = self._queue_items()
+        text = qp.list_text(items, settings, page, self._local)
+        await self._edit(c, chat_id, mid, (note + "\n\n" if note else "") + text,
+                         self.queue_keyboard(items, page) if items else None)
+    def _queue_items(self):
+        view = pq.view()
+        return qp.ordered(view["items"]), view["settings"]
+    async def _queue_item(self, c, chat_id, mid, key, note=None):
+        items, _ = self._queue_items()
+        at = next((n for n, i in enumerate(items) if i["id"] == key), None)
+        if at is None:
+            return await self._queue_list(c, chat_id, mid, 0)
+        text = qp.detail_text(items[at], self._local) + (f"\n\n{note}" if note else "")
+        await self._edit(c, chat_id, mid, text, self.queue_item_keyboard(items[at], at // qp.PAGE))
+    async def _queue_cmd(self, c, chat_id, rest):
+        if not pq.running():
+            return await self._say(c, chat_id, "The publish queue is not available right now.")
+        items, settings = self._queue_items()
+        await self._say(c, chat_id, qp.list_text(items, settings, 0, self._local),
+                        self.queue_keyboard(items, 0) if items else None)
+    async def _visibility_cmd(self, c, chat_id, rest):
+        if not pq.running():
+            return await self._say(c, chat_id, "The publish queue is not available right now.")
+        word = rest.strip().lower()
+        if word:
+            try:
+                pq.set_settings({"default_privacy": word})
+            except pq.QueueError as e:
+                return await self._say(c, chat_id, f"{e}. Use /visibility private, unlisted or public.")
+        await self._say(c, chat_id, *self._visibility_view())
+    def _visibility_view(self):
+        current = pq.settings()["default_privacy"]
+        return (f"Default visibility: {current}\n{qp.DEFAULT_NOTE}",
+                [[_btn(("✓ " if p == current else "") + p, f"vd:{p}") for p in pq.PRIVACIES]])
+    async def _queue_callback(self, c, chat_id, mid, head, arg):
+        if not pq.running():
+            return "The publish queue is not available right now."
+        if head == "ql":
+            return await self._queue_list(c, chat_id, mid, int(arg) if arg.isdigit() else 0)
+        if head == "vd":
+            try:
+                pq.set_settings({"default_privacy": arg})
+            except pq.QueueError as e:
+                return str(e)
+            await self._edit(c, chat_id, mid, *self._visibility_view())
+            return f"Default visibility: {arg}."
+        if head in ("qs", "qi", "qo"):
+            return await self._queue_schedule_all(c, chat_id, mid, head, arg)
+        try:
+            item = pq.get_item(arg)
+        except pq.QueueError as e:
+            return str(e)
+        if head == "qd":
+            return await self._queue_item(c, chat_id, mid, arg)
+        if head == "qm":
+            return await self._keys(c, chat_id, mid, self.schedule_keyboard(arg, self.now(), f"qd:{arg}"))
+        if head == "qv":
+            body, toast = {"privacy": qp.next_privacy(item["effective_privacy"])}, None
+        elif head == "qw":
+            body, toast = {"privacy": None}, "Follows the default."
+        else:
+            body, toast = {"action": QUEUE_ACTIONS[head]}, {
+                "qk": "Skipped.", "qu": "Uploading…", "qr": "Back in the queue.",
+                "qe": "Schedule cancelled."}[head]
+        try:
+            await pq.patch(arg, body)
+        except pq.QueueError as e:
+            toast = str(e)
+            await self._queue_item(c, chat_id, mid, arg, note=toast)
+            return toast
+        await self._queue_item(c, chat_id, mid, arg)
+        return toast or f"Visibility: {pq.get_item(arg)['effective_privacy']}."
+    async def _queue_schedule_all(self, c, chat_id, mid, head, arg):
+        items, _ = self._queue_items()
+        waiting = [i for i in items if i["state"] == "pending"]
+        if not waiting:
+            await self._queue_list(c, chat_id, mid, 0)
+            return "Nothing is waiting."
+        if head == "qs":
+            rows = self.quick_choices(self.now(), lambda code: f"qi:{code}")
+            await self._edit(c, chat_id, mid, f"Schedule {len(waiting)} waiting video(s) in queue order. "
+                                              "When should the first one go up?",
+                             rows + [[_btn("« Queue", "ql:0")]])
+            return None
+        code, _, hours = arg.partition(":")
+        start = quick_time(code, self.now(), self.tz)
+        if start is None or start <= self.now():
+            return "That start time has passed. Pick another."
+        if head == "qi":
+            rows = [[_btn(f"every {n} hours", f"qo:{code}:{n}") for n in qp.INTERVALS]]
+            await self._edit(c, chat_id, mid, f"First video {self._local(start)}. How far apart?",
+                             rows + [[_btn("« Back", "qs:")]])
+            return None
+        if not hours.isdigit() or int(hours) not in qp.INTERVALS:
+            return None
+        done, why = 0, None
+        for item, when in zip(waiting, qp.slots(start, int(hours), len(waiting))):
+            try:
+                await pq.patch(item["id"], {"action": "schedule", "publish_at": when.isoformat()})
+            except pq.QueueError as e:
+                why = str(e)
+                break
+            done += 1
+        note = f"Scheduled {done} of {len(waiting)}, from {self._local(start)} every {hours} hours."
+        await self._queue_list(c, chat_id, mid, 0, note=note + (f"\nStopped: {why}" if why else ""))
+        return note
     # --- polling loop ---------------------------------------------------
     async def run(self, stop: asyncio.Event, is_active: Callable[[], bool] = lambda: True):
         """Never raises. Stops when `stop` is set or the instance drains."""
