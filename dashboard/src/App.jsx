@@ -30,6 +30,8 @@ import TrialGate from './components/TrialGate';
 import AdvancedBanner from './components/AdvancedBanner';
 import HistoryTab from './components/HistoryTab';
 import AutopilotTab from './components/AutopilotTab';
+import PublishQueueTab from './components/PublishQueueTab';
+import { usePublishQueueAvailable } from './lib/publishQueueApi';
 import ProfileMenu from './components/ProfileMenu';
 import Chip from './components/ui/Chip';
 import Button from './components/ui/Button';
@@ -1011,7 +1013,7 @@ function App() {
   // dropped so a reload does not keep forcing the tab.
   const [autopilotConnected, setAutopilotConnected] = useState(false);
   useEffect(() => {
-    const DEEP_LINK_TABS = ['autopilot', 'history', 'settings', 'thumbnails', 'dashboard', 'saasshorts'];
+    const DEEP_LINK_TABS = ['publish-queue', 'autopilot', 'history', 'settings', 'thumbnails', 'dashboard', 'saasshorts'];
     const apply = () => {
       const hash = window.location.hash || '';
       if (!hash.startsWith('#app?')) return;
@@ -1350,6 +1352,7 @@ function App() {
   // One nav definition drives all three surfaces: the desktop rail, the mobile
   // drawer, and the bottom tab bar. `short` is the tab-bar label — the full one
   // wraps to two lines in a 5-up bar on a 360px phone.
+  const publishQueueAvailable = usePublishQueueAvailable(!billingEnabled);
   const navItems = [
     { id: 'dashboard', ord: '01', icon: Scissors, label: 'Clip Generator', short: 'clips', primary: true },
     // Cloud only: it runs on the managed pipeline and the Upload-Post connection.
@@ -1359,7 +1362,8 @@ function App() {
     { id: 'ugc-gallery', ord: '05', icon: LayoutGrid, label: 'UGC Gallery', short: 'gallery', primary: true },
     { id: 'thumbnails', ord: '06', icon: Image, label: 'YouTube Studio', short: 'studio', primary: true },
     ...(billingEnabled && isSignedIn ? [{ id: 'history', ord: '07', icon: History, label: 'History', short: 'history' }] : []),
-    { id: 'settings', ord: '08', icon: Settings, label: 'Settings', short: 'settings' },
+    ...(publishQueueAvailable ? [{ id: 'publish-queue', ord: '08', icon: Calendar, label: 'Publish queue', short: 'queue' }] : []),
+    { id: 'settings', ord: '09', icon: Settings, label: 'Settings', short: 'settings' },
   ];
   const activeNav = navItems.find((n) => n.id === activeTab);
 
@@ -2116,6 +2120,13 @@ function App() {
             </div>
           )}
 
+          {activeTab === 'publish-queue' && (
+            <div className="h-full overflow-y-auto custom-scrollbar animate-fade">
+              <div className="max-w-6xl mx-auto p-4 sm:p-6 md:p-8">
+                <PublishQueueTab />
+              </div>
+            </div>
+          )}
           {/* View: History */}
           {activeTab === 'history' && (
             <div className="h-full overflow-y-auto custom-scrollbar animate-fade">
