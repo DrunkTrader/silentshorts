@@ -6,6 +6,7 @@ import SourceCost from './SourceCost';
 import Button from './ui/Button';
 import Card from './ui/Card';
 import Chip from './ui/Chip';
+import TweetCardProfile from './TweetCardProfile';
 
 const SUPPORTED_PLATFORMS = [
     'YouTube', 'Vimeo', 'TikTok', 'X / Twitter', 'Twitch', 'Kick',
@@ -404,6 +405,11 @@ export default function MediaInput({ onProcess, isProcessing }) {
                                     <option value="none">Single crop only</option>
                                 </select>
                             </div>
+                            {layout === 'tweet_card' && (
+                                <div className="col-span-1 sm:col-span-3">
+                                    <TweetCardProfile />
+                                </div>
+                            )}
                             <div className="col-span-1 sm:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-3 sm:pt-1 border-t border-rule">
                                 <label className="flex items-center gap-2 text-xs text-ink2 cursor-pointer select-none">
                                     <input
