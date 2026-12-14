@@ -89,13 +89,24 @@ class TestTheProbeRefusesBeforeAnyRequest:
         assert metering.pop_paid_probe_events() == []
 
 
-def test_js_runtime_follows_what_is_on_path(monkeypatch):
+def test_js_runtime_follows_what_is_on_path(monkeypatch, tmp_path):
     import shutil
     from silentshorts.pipeline import yt_clients
-    paths = {"node": "/x/node"}
+
+    def stub(name):
+        p = tmp_path / name
+        p.write_text("#!/bin/sh\nexit 0\n")
+        p.chmod(0o755)
+        return str(p)
+
+    paths = {"node": stub("node")}
     monkeypatch.setattr(shutil, "which", lambda n: paths.get(n))
+    yt_clients.js_runtimes.cache_clear()
     assert yt_clients.js_runtimes() == {"node": {}}
-    paths["deno"] = "/x/deno"
+    paths["deno"] = stub("deno")
+    yt_clients.js_runtimes.cache_clear()
     assert yt_clients.js_runtimes() == {"deno": {}}
     paths.clear()
+    yt_clients.js_runtimes.cache_clear()
     assert yt_clients.js_runtimes() == {}
+    yt_clients.js_runtimes.cache_clear()

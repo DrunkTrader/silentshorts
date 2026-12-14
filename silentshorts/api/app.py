@@ -9715,7 +9715,7 @@ async def saasshorts_generate(
     return {"job_id": job_id, "status": "processing"}
 
 
-@app.get("/api/saasshorts/status/{job_id}")
+@app.get("/api/saasshorts/status/{job_id}", dependencies=[Depends(valid_job_id)])
 async def saasshorts_status(job_id: str, request: Request):
     """Poll SaaSShorts job status."""
     if job_id not in saas_jobs:

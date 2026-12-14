@@ -21,12 +21,15 @@ The old fallback list (``tv_embed``, ``android``) is gone from yt-dlp: the
 first is "unsupported", the second is skipped whenever cookies are present.
 """
 
+import functools
 import os
+import subprocess
 import tempfile
 
 HD_CLIENTS = ["default", "mweb"]
 
 
+@functools.lru_cache(maxsize=1)
 def js_runtimes() -> dict:
     """The JavaScript runtime yt-dlp solves YouTube's n challenge with.
 
@@ -37,7 +40,13 @@ def js_runtimes() -> dict:
     image ships deno, so this changes nothing there."""
     import shutil
     for name in ("deno", "node", "bun"):
-        if shutil.which(name):
+        path = shutil.which(name)
+        if path and os.access(path, os.X_OK):
+            try:
+                subprocess.run([path, "--version"], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=5, check=True)
+            except (OSError, subprocess.SubprocessError):
+                continue  # broken/stub on PATH: never hand it to yt-dlp
             return {name: {}}
     return {}
 

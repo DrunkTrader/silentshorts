@@ -67,3 +67,15 @@ def test_probe_uses_the_same_lists(monkeypatch):
         (yt_clients.hd_extractor_args("", "/opt/gen.js"), True),
         (yt_clients.fallback_extractor_args("", "/opt/gen.js"), False),
     ]
+
+
+def test_js_runtime_skips_a_broken_binary_on_path(monkeypatch, tmp_path):
+    stub = tmp_path / "deno"
+    stub.write_text("#!/bin/sh\nexit 1\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    yt_clients.js_runtimes.cache_clear()
+    try:
+        assert yt_clients.js_runtimes() == {}
+    finally:
+        yt_clients.js_runtimes.cache_clear()

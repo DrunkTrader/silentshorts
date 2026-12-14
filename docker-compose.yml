@@ -11,6 +11,10 @@ services:
       - .:/app
       - /app/__pycache__
       - ./output:/app/output
+    environment:
+      # Nothing sits in front of the API here, so ignore X-Forwarded-For: a client
+      # could otherwise fake its address and dodge the per-IP rate limits.
+      - FORWARDED_ALLOW_IPS=127.0.0.1
     restart: unless-stopped
 
   frontend:

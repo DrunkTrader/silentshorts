@@ -66,7 +66,10 @@ def _eval(expr, names):
         if isinstance(node, ast.Name) and node.id in names:
             return names[node.id]
         if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS:
-            return _BINOPS[type(node.op)](ev(node.left), ev(node.right))
+            try:
+                return _BINOPS[type(node.op)](ev(node.left), ev(node.right))
+            except ZeroDivisionError as e:
+                raise Unsupported(f"expression {expr!r} divides by zero") from e
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
             return -ev(node.operand)
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)

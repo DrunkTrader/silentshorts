@@ -168,4 +168,9 @@ EXPOSE 8000
 HEALTHCHECK --interval=5s --timeout=3s --start-period=30s --retries=2 \
   CMD curl -sf http://127.0.0.1:8000/health/ready > /dev/null || exit 1
 
-CMD ["uvicorn", "silentshorts.api.app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*", "--timeout-graceful-shutdown", "15"]
+# Trusted proxy addresses for X-Forwarded-For (read by uvicorn). "*" is right
+# only when a proxy such as Traefik is the sole way in: otherwise any client
+# can fake its address and slip past the per-IP rate limits.
+ENV FORWARDED_ALLOW_IPS=*
+
+CMD ["uvicorn", "silentshorts.api.app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--timeout-graceful-shutdown", "15"]

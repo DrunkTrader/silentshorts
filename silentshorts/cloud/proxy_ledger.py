@@ -150,8 +150,8 @@ async def flush_alerts():
         from . import alerts
         await alerts.send_telegram(
             f"💸 Paid proxy (DataImpulse) used: {count} events, {total / 1e6:.1f} MB\n" + "\n".join(lines))
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"⚠ paid-proxy alert not sent: {e}")
 
 
 async def paid_bytes_today() -> int:
@@ -198,8 +198,8 @@ async def budget_exceeded() -> bool:
                 f"{DAILY_BUDGET_MB:.0f} MB used today. DataImpulse is disabled "
                 "until UTC midnight; jobs that need it will fail with a clear error. "
                 "Raise PAID_PROXY_DAILY_MB if this is expected.")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"⚠ paid-proxy budget alert not sent: {e}")
     return True
 
 
