@@ -28,6 +28,7 @@ import silentshorts.cloud.social_profiles  # noqa: F401  (submodule app.py reach
 from silentshorts.cloud import config
 
 app_module = pytest.importorskip("silentshorts.api.app")
+thumbnail_studio_routes = pytest.importorskip("silentshorts.api.routes.thumbnail_studio")
 
 
 def _call(method, path, **kw):
@@ -191,12 +192,12 @@ def test_refused_agent_upload_goes_back_to_its_slot(dirs, monkeypatch):
 class TestThumbnailBilling:
     @pytest.mark.parametrize("minutes, cost", [(0, 2), (4, 2), (20, 2), (21, 3), (60, 6), (180, 18)])
     def test_transcription_is_billed_by_length(self, minutes, cost):
-        assert app_module.thumbnail_transcribe_minutes(minutes) == cost
+        assert thumbnail_studio_routes.thumbnail_transcribe_minutes(minutes) == cost
 
     def test_length_cap(self):
-        app_module._check_thumbnail_length(config.THUMBNAIL_MAX_SOURCE_MINUTES)
+        thumbnail_studio_routes._check_thumbnail_length(config.THUMBNAIL_MAX_SOURCE_MINUTES)
         with pytest.raises(HTTPException) as e:
-            app_module._check_thumbnail_length(config.THUMBNAIL_MAX_SOURCE_MINUTES + 30)
+            thumbnail_studio_routes._check_thumbnail_length(config.THUMBNAIL_MAX_SOURCE_MINUTES + 30)
         assert e.value.status_code == 413
 
 
@@ -239,7 +240,7 @@ def thumb_cloud(cloud_user, dirs, monkeypatch):
 
     monkeypatch.setattr(app_module, "_metering", _M)
     monkeypatch.setattr(app_module, "reserve_managed_action", _reserve)
-    monkeypatch.setattr(app_module, "_download_thumbnail_source", _download)
+    monkeypatch.setattr(thumbnail_studio_routes, "_download_thumbnail_source", _download)
     monkeypatch.setattr(app_module, "_paid_proxy_budget_exceeded", _budget)
     monkeypatch.setattr(app_module, "_validate_source_url", _allow)
     monkeypatch.setattr(app_module, "_probe_times", {})
@@ -304,7 +305,7 @@ def titles(monkeypatch):
     monkeypatch.setattr(app_module, "thumbnail_sessions", {
         "s1": {"user_id": None, "context": "c", "titles": [], "language": "en",
                "conversation": []}})
-    monkeypatch.setattr(app_module, "_thumbnail_text_times", {})
+    monkeypatch.setattr(thumbnail_studio_routes, "_thumbnail_text_times", {})
     return calls
 
 

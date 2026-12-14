@@ -22,6 +22,7 @@ import pytest
 from fastapi import HTTPException
 
 from silentshorts.api import app as app_module
+from silentshorts.api.routes import social_analytics as social_analytics_routes
 
 
 OTHER_TENANT = "os_deadbeefcafe"
@@ -81,8 +82,8 @@ class TestScheduledPostsAreFilteredByProfile:
         async def fake_get(api_key, url, params):
             return vendor_rows
 
-        monkeypatch.setattr(app_module, "_upload_post_get", fake_get)
-        rows = asyncio.run(app_module._scheduled_posts_for("key", "os_mine"))
+        monkeypatch.setattr(social_analytics_routes, "_upload_post_get", fake_get)
+        rows = asyncio.run(social_analytics_routes._scheduled_posts_for("key", "os_mine"))
 
         assert [r["job_id"] for r in rows] == ["mine-1", "mine-2"]
         assert all(r.get("profile_username") == "os_mine" for r in rows)
@@ -103,8 +104,8 @@ class TestImpressionsWithoutAProfile:
             raise AssertionError("vendor called without a profile")
 
         monkeypatch.setattr(app_module, "resolve_upload_post", no_profile)
-        monkeypatch.setattr(app_module, "_upload_post_get", vendor_must_not_be_called)
-        body = asyncio.run(app_module.social_total_impressions(
+        monkeypatch.setattr(social_analytics_routes, "_upload_post_get", vendor_must_not_be_called)
+        body = asyncio.run(social_analytics_routes.social_total_impressions(
             request=None, period="last_month", start_date=None, end_date=None,
             platform=None, breakdown=None, user=OTHER_TENANT))
 

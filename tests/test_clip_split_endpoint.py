@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 app_module = pytest.importorskip("silentshorts.api.app")
+slot_split_routes = pytest.importorskip("silentshorts.api.routes.slot_split")
 from silentshorts.layouts import layout_ranges  # noqa: E402
 from silentshorts.layouts import slot_library  # noqa: E402
 from silentshorts.layouts import slot_split  # noqa: E402
@@ -97,16 +98,16 @@ def test_renders_records_recipe_and_layout_ranges(env, fake_split):
 
 def test_uses_the_per_job_rerender_lock(env, fake_split):
     seen = []
-    real = app_module._split_locked
+    real = slot_split_routes._split_locked
 
     async def spy(*a, **k):
         seen.append(app_module._rerender_locks[JOB_ID].locked())
         return await real(*a, **k)
-    app_module._split_locked = spy
+    slot_split_routes._split_locked = spy
     try:
         assert _post(_body(env)).status_code == 200
     finally:
-        app_module._split_locked = real
+        slot_split_routes._split_locked = real
     assert seen == [True]
 
 

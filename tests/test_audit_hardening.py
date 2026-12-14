@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 app_module = pytest.importorskip("silentshorts.api.app")
+render_proxy_routes = pytest.importorskip("silentshorts.api.routes.render_proxy")
 
 
 def _client_call(method, path, **kw):
@@ -268,7 +269,7 @@ def test_publish_status_is_owner_only(cloud_as, monkeypatch):
 
 
 def test_render_status_is_owner_only(cloud_as, monkeypatch):
-    monkeypatch.setattr(app_module, "_render_owners", {"r-1": "owner"})
+    monkeypatch.setattr(render_proxy_routes, "_render_owners", {"r-1": "owner"})
     cloud_as["user"] = _User("stranger")
     assert _client_call("get", "/api/render/r-1").status_code == 404
     # An id this instance never issued is not proxied at all.
@@ -364,6 +365,7 @@ def test_render_requests_are_bounded_and_scoped(monkeypatch):
     import uuid as _uuid
     from fastapi import HTTPException as _HTTPException
     from silentshorts.api import app as _app
+    from silentshorts.api.routes import render_proxy as render_proxy_routes
 
     jid = str(_uuid.uuid4())
     ok = {"jobId": jid, "clipIndex": 0, "props": {
@@ -376,14 +378,14 @@ def test_render_requests_are_bounded_and_scoped(monkeypatch):
     monkeypatch.setattr(_app, "_assert_job_owner", _owner_ok)
     monkeypatch.setitem(_app.jobs, jid, {"user_id": "u1"})
     import asyncio as _asyncio
-    _asyncio.run(_app._check_render_body(None, ok))
+    _asyncio.run(render_proxy_routes._check_render_body(None, ok))
 
     def bad(**over):
         body = {**ok, "props": {**ok["props"]}}
         for k, v in over.items():
             (body if k == "jobId" else body["props"])[k] = v
         with pytest.raises(_HTTPException):
-            _asyncio.run(_app._check_render_body(None, body))
+            _asyncio.run(render_proxy_routes._check_render_body(None, body))
 
     bad(jobId="../../etc")
     bad(videoUrl="http://169.254.169.254/latest/meta-data")

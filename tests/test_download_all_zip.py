@@ -9,6 +9,7 @@ import os
 import zipfile
 
 from silentshorts.api import app
+from silentshorts.api.routes import source_media as source_media_routes
 
 
 async def _no_files(job_id, request):
@@ -34,8 +35,8 @@ def test_same_second_downloads_get_separate_zips(tmp_path, monkeypatch):
     monkeypatch.setattr(app.time, "time", lambda: 1_700_000_000.0)
 
     async def both():
-        return await asyncio.gather(app.download_all_clips(job_id, None),
-                                    app.download_all_clips(job_id, None))
+        return await asyncio.gather(source_media_routes.download_all_clips(job_id, None),
+                                    source_media_routes.download_all_clips(job_id, None))
 
     first, second = asyncio.run(both())
     assert first.path != second.path

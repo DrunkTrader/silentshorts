@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 app_module = pytest.importorskip("silentshorts.api.app")
+render_proxy_routes = pytest.importorskip("silentshorts.api.routes.render_proxy")
 from silentshorts.api import media_auth  # noqa: E402
 
 SECRET = "test-media-secret"
@@ -237,7 +238,7 @@ class TestRenderBody:
         body = {"jobId": JOB, "props": {
             "durationInFrames": 30, "fps": 30, "width": 1080, "height": 1920,
             "videoUrl": f"https://api.example.test{CLIP}?mt=abc.123.def"}}
-        asyncio.run(app_module._check_render_body(None, body))
+        asyncio.run(render_proxy_routes._check_render_body(None, body))
         assert body["props"]["videoUrl"] == f"https://api.example.test{CLIP}"
 
 

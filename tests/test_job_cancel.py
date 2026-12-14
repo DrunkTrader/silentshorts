@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 app_module = pytest.importorskip("silentshorts.api.app")
+jobs_routes = pytest.importorskip("silentshorts.api.routes.jobs")
 
 
 def _done_id(status):
@@ -114,7 +115,7 @@ def test_queued_job_is_cancelled_released_and_never_started(env, monkeypatch):
     asyncio.run(go())
     assert started == []
     assert app_module.job_queue.qsize() == 0
-    assert job["status"] == "cancelled" and app_module.CANCEL_MESSAGE in list(job["logs"])
+    assert job["status"] == "cancelled" and jobs_routes.CANCEL_MESSAGE in list(job["logs"])
     assert not (d / app_module._RESUME_FILE).exists()
     assert (d / app_module._CANCELLED_FILE).exists()
     assert calls["released"] == ["res-5a1f0c3e-0000-4000-8000-000000000021"] and calls["committed"] == []

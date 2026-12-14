@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 app_module = pytest.importorskip("silentshorts.api.app")
+uploads_routes = pytest.importorskip("silentshorts.api.routes.uploads")
 
 
 def _run(coro):
@@ -32,7 +33,7 @@ def _reserve(c):
 
 
 def test_self_host_caps_open_slots_for_the_whole_server(uploads, monkeypatch):
-    monkeypatch.setattr(app_module, "MAX_PENDING_UPLOADS_SELF_HOST", 2)
+    monkeypatch.setattr(uploads_routes, "MAX_PENDING_UPLOADS_SELF_HOST", 2)
 
     async def go():
         async with _client() as c:
@@ -41,7 +42,7 @@ def test_self_host_caps_open_slots_for_the_whole_server(uploads, monkeypatch):
 
 
 def test_a_freed_slot_makes_room_again(uploads, monkeypatch):
-    monkeypatch.setattr(app_module, "MAX_PENDING_UPLOADS_SELF_HOST", 1)
+    monkeypatch.setattr(uploads_routes, "MAX_PENDING_UPLOADS_SELF_HOST", 1)
 
     async def go():
         async with _client() as c:
@@ -66,7 +67,7 @@ def test_a_good_put_completes_the_slot(uploads):
 
 
 def test_a_body_larger_than_one_write_batch_arrives_intact(uploads, monkeypatch):
-    monkeypatch.setattr(app_module, "_UPLOAD_WRITE_BATCH", 1000)
+    monkeypatch.setattr(uploads_routes, "_UPLOAD_WRITE_BATCH", 1000)
     data = os.urandom(5321)
 
     async def go():
@@ -102,7 +103,7 @@ def test_a_client_that_drops_mid_body_leaves_no_partial_file(uploads):
         async with _client() as c:
             uid = (await _reserve(c)).json()["upload_id"]
         with pytest.raises(ConnectionError):
-            await app_module.put_upload(uid, _Dropped())
+            await uploads_routes.put_upload(uid, _Dropped())
         return uid
     uid = _run(go())
     assert not os.path.exists(app_module.pending_uploads[uid]["path"])
@@ -123,7 +124,7 @@ def test_a_second_put_marks_the_slot_unusable_until_it_finishes(uploads):
         async with _client() as c:
             uid = (await _reserve(c)).json()["upload_id"]
             await c.put(f"/api/uploads/{uid}", content=b"x" * 100)
-        await app_module.put_upload(uid, _Probe(app_module.pending_uploads[uid]))
+        await uploads_routes.put_upload(uid, _Probe(app_module.pending_uploads[uid]))
         return uid
     uid = _run(go())
     assert seen["complete_during_put"] is False

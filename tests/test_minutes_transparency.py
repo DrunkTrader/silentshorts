@@ -20,6 +20,7 @@ import pytest
 from fastapi import HTTPException
 
 app_module = pytest.importorskip("silentshorts.api.app")
+social_post_routes = pytest.importorskip("silentshorts.api.routes.social_post")
 from silentshorts.cloud import config  # noqa: E402
 
 
@@ -208,7 +209,7 @@ class TestYoutubeTitle:
 
 
 def test_post_status_only_answers_the_account_that_posted(monkeypatch):
-    monkeypatch.setattr(app_module, "_post_request_owners", {"req-1": "someone-else"})
+    monkeypatch.setattr(social_post_routes, "_post_request_owners", {"req-1": "someone-else"})
 
     async def _owner(request):
         return "me"
@@ -252,16 +253,16 @@ def test_cut_from_a_start_offset_happens_once(tmp_path):
 
 
 def test_failed_posts_are_logged_once_per_request(monkeypatch, capsys):
-    monkeypatch.setattr(app_module, "_logged_post_failures", set())
+    monkeypatch.setattr(social_post_routes, "_logged_post_failures", set())
     results = [{"platform": "tiktok", "success": False, "message": "Account  needs\nreauth"},
                {"platform": "youtube", "success": True, "message": "Published"}]
-    app_module._log_post_failures("req-9", "completed", results)
-    app_module._log_post_failures("req-9", "completed", results)  # the next poll
+    social_post_routes._log_post_failures("req-9", "completed", results)
+    social_post_routes._log_post_failures("req-9", "completed", results)  # the next poll
     out = capsys.readouterr().out.strip().splitlines()
     assert out == ["[social-post-failed] request=req-9 platform=tiktok status=completed "
                    "message='Account needs reauth'"]
-    app_module._log_post_failures("req-ok", "completed", results[1:])
-    app_module._log_post_failures("req-x", "failed", [])
+    social_post_routes._log_post_failures("req-ok", "completed", results[1:])
+    social_post_routes._log_post_failures("req-x", "failed", [])
     out = capsys.readouterr().out
     assert "req-ok" not in out and "platform=all status=failed" in out
 

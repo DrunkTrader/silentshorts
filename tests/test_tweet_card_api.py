@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 app_module = pytest.importorskip("silentshorts.api.app")
+tweet_card_routes = pytest.importorskip("silentshorts.api.routes.tweet_card")
 PIL = pytest.importorskip("PIL")
 from PIL import Image  # noqa: E402
 
@@ -78,7 +79,7 @@ def test_oversized_files_and_dimensions_are_refused(store):
 
 
 def test_old_avatars_are_pruned(store, monkeypatch):
-    monkeypatch.setattr(app_module, "TWEET_CARD_MAX_AVATARS", 2)
+    monkeypatch.setattr(tweet_card_routes, "TWEET_CARD_MAX_AVATARS", 2)
     for _ in range(4):
         assert upload(image_bytes()).status_code == 200
     assert len(list((store / "thumbs" / "tweet_local").glob("*.png"))) == 2

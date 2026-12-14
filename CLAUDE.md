@@ -28,7 +28,7 @@ pip install pytest pillow httpx pydantic sqlalchemy greenlet numpy opencv-python
 
 - Pipeline modules import the ML stack lazily behind feature gates, and tests exercise the gated-off paths: keep new heavy imports inside functions or CI breaks. The exception is `silentshorts/pipeline/main.py`, which imports torch/ultralytics/mediapipe at module level (and loads YOLO on import); tests that need it go through `tests/main_harness.py`, which stubs them.
 - CI (`.github/workflows/`) runs `pytest` (Python 3.11) and `npm run build` (Node 20); it does not lint, so run `npm run lint` yourself.
-- Job ids are uuid4 strings. Any route with `{job_id}` in its path declares `dependencies=[Depends(valid_job_id)]` (`silentshorts/api/app.py`), and test fixtures use uuid-shaped ids; an id like `pending` once matched another user's reserved upload (`uploads/pending_<id>_<name>`).
+- Job ids are uuid4 strings. Any route with `{job_id}` in its path declares `dependencies=[Depends(valid_job_id)]` (`silentshorts/api/app.py`; `core.valid_job_id` in `silentshorts/api/routes/`), and test fixtures use uuid-shaped ids; an id like `pending` once matched another user's reserved upload (`uploads/pending_<id>_<name>`).
 - `ruff check .` (config in `ruff.toml`) runs in CI and fails on real errors only; `npm run lint` also runs in CI now.
 - DB schema is created with `create_all` at boot (`silentshorts/cloud/database.py`): changes to `silentshorts/cloud/models.py` must be additive. `alembic/` has no migrations yet.
 - Remotion compositions exist twice, `remotion/` (server render) and `dashboard/src/remotion/` (in-browser preview/render), and have already drifted (`lib/fonts.ts`, `lib/types.ts`): change both.
@@ -43,7 +43,8 @@ Ingest (yt-dlp or upload) → transcription (word timestamps) → scene detectio
 The backend is the `silentshorts` package (no `.py` at the repo root). Run everything from the repo root: `output/`, `uploads/` and `split_library/` resolve from the cwd, and repo-root files (fonts, assets, YOLO weights in `assets/models/`) from `silentshorts.paths.PROJECT_ROOT`. The rules below name modules by their short name (`layout_picker.apply()` is `silentshorts.layouts.layout_picker.apply()`).
 
 - `silentshorts/pipeline/main.py`: core processing (transcription, scene detection, clip extraction, reframing). Runs as a child process per job (`python -u -m silentshorts.pipeline.main`).
-- `silentshorts/api/app.py`: FastAPI server, job queue, REST endpoints, deploy handover/drain.
+- `silentshorts/api/app.py`: FastAPI server, job queue, shared helpers and state, deploy handover/drain, and the few routes the rest of the file calls (`/api/status`, project restore, media token).
+- `silentshorts/api/routes/`: one `APIRouter` per route group (process, clip editor, overlays, thumbnail studio, SaaSShorts, social, uploads...), included at the end of `app.py`. A route module reads shared names as `core.NAME` (`core` is the app module) at call time, so state has one owner and tests that monkeypatch `app_module.NAME` still reach it. A test that needs a name defined in a route module patches that module. `python ops/check_app_refs.py` fails when code reaches a name through the app module that `app.py` no longer has.
 - `silentshorts/selection/clip_selection.py`, `silentshorts/layouts/` (`layout_picker.py`, `reframe_v2.py`, `split_layout.py`, `screencast_layout.py`, `camera_inset.py`): moment picking and layouts.
 - `silentshorts/render/`: `editor.py` (Gemini FFmpeg effects), `hooks.py` (hook overlays), `subtitles.py` (SRT/ASS, burning), `translate.py` (ElevenLabs dubbing), `thumbnail.py`.
 - `silentshorts/api/mcp_server.py`, `silentshorts/api/mcp_stdio.py`: MCP over HTTP and stdio (`python -m silentshorts.api.mcp_stdio`).
