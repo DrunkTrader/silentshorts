@@ -20,7 +20,6 @@ import UsageMeter from './components/UsageMeter';
 import TopUpModal from './components/TopUpModal';
 import WatermarkModal, { watermarkNoticeDismissed } from './components/WatermarkModal';
 import { getApiUrl } from './config';
-import StarBanner from './components/StarBanner';
 import PlanChoiceModal from './components/PlanChoiceModal';
 import ClipTutorial from './components/ClipTutorial';
 import OnboardingSurvey from './components/OnboardingSurvey';
@@ -36,7 +35,6 @@ import ProfileMenu from './components/ProfileMenu';
 import Chip from './components/ui/Chip';
 import Button from './components/ui/Button';
 import ThemeToggle from './components/ui/ThemeToggle';
-import { applyTheme, currentTheme } from './lib/theme';
 import Modal from './components/ui/Modal';
 import { trapTab } from './lib/trapTab';
 import { useAuth } from './contexts/AuthContext';
@@ -279,15 +277,6 @@ const pollJob = async (jobId) => {
 };
 
 function App() {
-  // The workspace is the "studio" surface (tokens.css): marked on <html> so
-  // portalled modals follow, and dark unless the user picked light. Leaving
-  // for the landing hands the theme back to its own rule.
-  useLayoutEffect(() => {
-    const root = document.documentElement;
-    root.dataset.surface = 'studio';
-    applyTheme(currentTheme());
-    return () => { delete root.dataset.surface; applyTheme(currentTheme()); };
-  }, []);
   // Cloud auth/billing session (inert when billing is disabled).
   const { billingEnabled, isManaged, isSignedIn, me, plan, refreshMe, jobRetentionSeconds, localLlm, loading: authLoading } = useAuth();
   const [showLogin, setShowLogin] = useState(false);
@@ -1392,18 +1381,10 @@ function App() {
   };
   const tabLocked = (id) => tutorialLock && id !== 'dashboard';
 
-  // Shared footer links (landing, repo, pricing, contact) — same list in the
+  // Shared footer links (repo, pricing, contact) — same list in the
   // desktop rail and the mobile drawer, so they can never drift apart.
   const NavFooterLinks = ({ collapsed = false }) => (
     <>
-      <a
-        href="#landing"
-        aria-label="Landing page"
-        className={`flex items-center gap-2 px-3 py-2 text-xs text-muted hover:text-ink transition-colors duration-150 rounded-input ${collapsed ? 'justify-center lg:justify-start' : ''}`}
-      >
-        <Globe size={14} className="shrink-0" />
-        <span className={collapsed ? 'hidden lg:block truncate' : 'truncate'}>Landing page</span>
-      </a>
       <a
         href="https://github.com/DrunkTrader/silentshorts"
         target="_blank"
@@ -2282,14 +2263,6 @@ function App() {
                   >
                     {showSource ? 'Hide source' : 'View source'}
                   </button>
-                )}
-
-                {/* The render is dead time: the user is watching a progress bar
-                    with nothing to do, so this is where the one star ask goes. */}
-                {status === 'processing' && (
-                  <div className="my-3">
-                    <StarBanner message="Got a minute while this renders?" />
-                  </div>
                 )}
 
                 {/* Raw logs: native <details>, collapsed, Enter/Space toggle. */}

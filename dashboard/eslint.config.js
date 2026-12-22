@@ -5,7 +5,7 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist', 'public/op1.js']), // op1.js: minified vendor bundle
+  globalIgnores(['dist']),
   {
     files: ['**/*.{js,jsx}'],
     extends: [
@@ -34,12 +34,7 @@ export default defineConfig([
     },
   },
   {
-    // The entry point mounts a few one-off components; nothing here hot-reloads.
-    files: ['src/main.jsx'],
-    rules: { 'react-refresh/only-export-components': 'off' },
-  },
-  {
-    files: ['vite.config.js', 'vite-plugin-seo.js', 'seo/**/*.js'],
+    files: ['vite.config.js'],
     languageOptions: { globals: { ...globals.node } },
   },
 ])

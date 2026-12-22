@@ -137,20 +137,6 @@ export default function MediaInput({ onProcess, isProcessing }) {
             .catch(() => {});
     }, []);
 
-    // A link pasted in the landing hero: preload it here so the user picks up
-    // where they left off. Not auto-submitted — the rights attestation below
-    // has to be ticked by the user.
-    useEffect(() => {
-        let pending = null;
-        try {
-            pending = localStorage.getItem('os_pending_url');
-            if (pending) localStorage.removeItem('os_pending_url');
-        } catch { /* ignore */ }
-        if (pending) {
-            setUrl(pending);
-        }
-    }, []);
-
     const fail = (field, text, ref) => {
         setError({ field, text });
         ref.current?.focus();
@@ -455,7 +441,7 @@ export default function MediaInput({ onProcess, isProcessing }) {
                         className="mt-0.5 w-4 h-4 shrink-0 accent-[var(--color-accent)] cursor-pointer"
                     />
                     <span>
-                        I confirm I own this content or have the rights to process it. I am responsible for any content I submit. See our <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-ink2 underline underline-offset-2 hover:text-brass transition-colors" onClick={(e) => e.stopPropagation()}>Terms</a> and <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-ink2 underline underline-offset-2 hover:text-brass transition-colors" onClick={(e) => e.stopPropagation()}>Privacy Policy</a>.
+                        I confirm I own this content or have the rights to process it. I am responsible for any content I submit.
                     </span>
                 </label>
 
