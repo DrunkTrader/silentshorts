@@ -1,0 +1,193 @@
+{
+  "id": "ssYoutubeUpload1",
+  "name": "SilentShorts: YouTube upload",
+  "nodes": [
+    {
+      "id": "f321a13f-23bd-5e3a-be84-9b25cda8d7a1",
+      "name": "Read me",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -40
+      ],
+      "parameters": {
+        "content": "## YouTube upload\nSilentShorts posts each clip here when its publish time comes. This uploads it and answers with the link.\n\nPick two credentials: a **Header Auth** one in `Clip arrives` (name `X-SilentShorts-Secret`, value = `N8N_WEBHOOK_SECRET`) and a **YouTube** one in the two YouTube nodes. Setup: `docs/n8n.md`.",
+        "width": 520,
+        "height": 260,
+        "color": 4
+      }
+    },
+    {
+      "id": "9656b7a6-876d-55ff-ba06-f206f0e18004",
+      "name": "Clip arrives",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "silentshorts-youtube",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "db1f8a10-836d-5bc9-971f-daddd0fb6f52"
+    },
+    {
+      "id": "e6881b2b-11e0-55d1-a296-fab63e1cb2bf",
+      "name": "Upload to YouTube",
+      "type": "n8n-nodes-base.youTube",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "resource": "video",
+        "operation": "upload",
+        "title": "={{ $json.body.title.replace(/[<>]/g, '').slice(0, 100) }}",
+        "regionCode": "US",
+        "categoryId": "={{ $json.body.category || '22' }}",
+        "binaryProperty": "video",
+        "options": {
+          "description": "={{ ($json.body.description || '').replace(/[<>]/g, '').slice(0, 5000) }}",
+          "privacyStatus": "={{ ['public', 'unlisted'].includes($json.body.privacy) ? $json.body.privacy : 'private' }}",
+          "tags": "={{ ($json.body.tags || '').split(',').reduce((all, tag) => (all + ',' + tag).length > 450 ? all : all ? all + ',' + tag : tag, '') || undefined }}",
+          "defaultLanguage": "={{ $json.body.language || undefined }}",
+          "notifySubscribers": true,
+          "selfDeclaredMadeForKids": false
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "9ad8bc07-4882-553b-aa7e-9e0b83bd1941",
+      "name": "Read back visibility",
+      "type": "n8n-nodes-base.youTube",
+      "typeVersion": 1,
+      "position": [
+        480,
+        220
+      ],
+      "parameters": {
+        "resource": "video",
+        "operation": "get",
+        "videoId": "={{ $json.uploadId }}",
+        "part": [
+          "status"
+        ],
+        "options": {}
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "430789e6-7ab8-586e-90d2-490fcbd6c9d0",
+      "name": "Answer",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        220
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ (() => { const id = $('Upload to YouTube').first().json.uploadId; if (!id) return JSON.stringify({ ok: false, error: 'YouTube answered without a video id' }); const asked = $('Clip arrives').first().json.body.privacy; const got = $json.status?.privacyStatus ?? asked; return JSON.stringify({ ok: true, youtube_url: 'https://youtu.be/' + id, privacy: got, requested_privacy: asked, forced_private: asked !== 'private' && got === 'private' }); })() }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "e78d918c-a7f3-5b3b-b187-03e3b623d21b",
+      "name": "Answer with the error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        480,
+        420
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'YouTube: ' + ($json.error?.message ?? $json.error ?? 'upload failed') + (/forbidden/i.test($json.error?.message ?? $json.error) ? ' (also shown when the daily upload quota is used up)' : '') }) }}",
+        "options": {
+          "responseCode": 502
+        }
+      }
+    },
+    {
+      "id": "dd30c08f-a5b8-5268-8830-7aedad91da37",
+      "name": "Stop: upload failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        720,
+        420
+      ],
+      "parameters": {
+        "errorMessage": "=Upload of \"{{ $('Clip arrives').first().json.body.title }}\" failed: {{ $('Upload to YouTube').all(1)[0].json.error }}"
+      }
+    }
+  ],
+  "connections": {
+    "Clip arrives": {
+      "main": [
+        [
+          {
+            "node": "Upload to YouTube",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload to YouTube": {
+      "main": [
+        [
+          {
+            "node": "Read back visibility",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer with the error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read back visibility": {
+      "main": [
+        [
+          {
+            "node": "Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer with the error": {
+      "main": [
+        [
+          {
+            "node": "Stop: upload failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all"
+  },
+  "pinData": {}
+}

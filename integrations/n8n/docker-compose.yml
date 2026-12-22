@@ -1,0 +1,24 @@
+# n8n next to a self-hosted SilentShorts. Setup: docs/n8n.md
+#   docker compose --env-file .env -f integrations/n8n/docker-compose.yml up -d
+services:
+  n8n:
+    image: n8nio/n8n:3.7.4
+    container_name: silentshorts-n8n
+    restart: unless-stopped
+    # Shares the host's network to reach the API on 127.0.0.1 (Linux only).
+    network_mode: host
+    environment:
+      # Loopback only: open the editor through an SSH tunnel.
+      N8N_LISTEN_ADDRESS: 127.0.0.1
+      N8N_PORT: ${N8N_PORT:-5678}
+      GENERIC_TIMEZONE: ${TELEGRAM_TIMEZONE:-UTC}
+      TZ: ${TELEGRAM_TIMEZONE:-UTC}
+      # Videos go to disk, not memory, and the files of failed runs go after 3 days.
+      N8N_DEFAULT_BINARY_DATA_MODE: filesystem
+      EXECUTIONS_DATA_MAX_AGE: 72
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+volumes:
+  n8n_data:
+    name: silentshorts_n8n_data
