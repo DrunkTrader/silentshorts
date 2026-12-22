@@ -310,6 +310,7 @@ function App() {
       if (session.jobId && session.status && session.status !== 'idle') {
         setJobId(session.jobId);
         setResults(session.results || null);
+        setSourceStart(session.sourceStart || 0);
         // Restore the source preview. Older sessions (or uploads) saved no
         // media, so fall back to the backend-served source for this job.
         setProcessingMedia(session.processingMedia || { type: 'server', payload: `/api/source/${session.jobId}` });
@@ -341,6 +342,7 @@ function App() {
         jobId,
         status,
         results,
+        sourceStart,
         processingMedia: persistMedia,
         activeTab,
         timestamp: Date.now()
@@ -350,7 +352,7 @@ function App() {
       // localStorage full or serialization error - ignore
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jobId, status, results, activeTab]);
+  }, [jobId, status, results, sourceStart, activeTab]);
 
   useEffect(() => {
     if (apiKey) localStorage.setItem('gemini_key', apiKey);
