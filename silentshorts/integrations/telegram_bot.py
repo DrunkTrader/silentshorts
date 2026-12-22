@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from silentshorts import features
 from silentshorts.integrations import publish_queue as pq
 from silentshorts.integrations import queue_panel as qp
 from silentshorts.layouts import tweet_card_config as card_cfg
@@ -745,6 +746,8 @@ class IntakeBot:
 
     async def _tg(self, c, method, **kw):
         """Bot API call; returns the `result` or None (logged, token redacted)."""
+        if not self.token:   # queue only (run_queue_only): nobody to talk to
+            return None
         try:
             r = await c.post(f"{TG}/bot{self.token}/{method}", **kw)
             body = r.json()
@@ -2117,6 +2120,14 @@ class IntakeBot:
     def when_error(self, when) -> Optional[str]:
         return check_when(when, self.now())
 
+    def next_slot(self) -> Optional[datetime]:
+        """The next free publish slot (PUBLISH_SLOTS, in the bot's timezone)."""
+        now, queue = self.now(), self.data["queue"]
+        taken = [at for r in self.data["clips"].values()
+                 if pq.state_of(r) == "scheduled" and (at := pq.existing_time(r))]
+        return pq.next_slot(now, taken, pq.slot_times(), _zone(self.tz)[0], pq.daily_cap(),
+                            pq.uploads_today(queue, now))
+
     def _mark_started(self, rec):
         rec.pop("at", None)
         rec["attempts"] = int(rec.get("attempts") or 0) + 1
@@ -2609,8 +2620,10 @@ class IntakeBot:
         delay, conflict_logged = 1.0, False
         self.reconcile()
         pq.register(self)
-        self._spawn(self._scheduler(stop, is_active))   # first check now: runs uploads missed while down
         try:
+            if not self.token:
+                return await self._scheduler(stop, is_active)
+            self._spawn(self._scheduler(stop, is_active))   # first check now: runs uploads missed while down
             async with self.client_factory() as c:
                 while not stop.is_set() and is_active():
                     try:
@@ -2657,13 +2670,13 @@ async def run_from_env(is_active: Callable[[], bool] = lambda: True, env=None):
     # httpx logs every request URL at INFO, and Bot API URLs carry the token.
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.WARNING)
-    allowed = _parse_ids(env.get("TELEGRAM_ALLOWED_CHAT_IDS", ""))
-    if not allowed:
+    token, allowed = env.get("TELEGRAM_INTAKE_TOKEN", ""), _parse_ids(env.get("TELEGRAM_ALLOWED_CHAT_IDS", ""))
+    if token and not allowed:
         log.warning("intake bot disabled: no allowed chat ids")
         return
     base = env.get("TELEGRAM_API_BASE") or f"http://127.0.0.1:{env.get('PORT', '8000')}"
     bot = IntakeBot(
-        base, env["TELEGRAM_INTAKE_TOKEN"], allowed,
+        base, token, allowed,
         lambda: httpx.AsyncClient(timeout=httpx.Timeout(120.0)),
         env.get("TELEGRAM_STATE_PATH") or os.path.join("output", ".telegram_state.json"),
         tz=env.get("TELEGRAM_TIMEZONE") or "UTC",
@@ -2678,8 +2691,24 @@ async def run_from_env(is_active: Callable[[], bool] = lambda: True, env=None):
         # Fail closed: never post clips to the webhook without its secret.
         log.warning("YouTube upload disabled: N8N_UPLOAD_WEBHOOK_URL is set without N8N_WEBHOOK_SECRET")
         bot.n8n_url = ""
-    log.info("intake bot started for %d chat(s)", len(allowed))
+    if token:
+        log.info("intake bot started for %d chat(s)", len(allowed))
+    else:
+        log.info("publish queue started without Telegram")
     await bot.run(asyncio.Event(), is_active)
+
+
+def queue_only(env, billing: bool) -> bool:
+    """True when the publish queue should run without Telegram: self-host, no
+    bot to own it, and an upload webhook for the scheduler to send clips to."""
+    bot = env.get("TELEGRAM_INTAKE_TOKEN") and features.enabled("telegram")
+    return (not billing and not bot and features.enabled("youtube_upload")
+            and bool(env.get("N8N_UPLOAD_WEBHOOK_URL")) and bool(env.get("N8N_WEBHOOK_SECRET")))
+
+
+async def run_queue_only(is_active: Callable[[], bool] = lambda: True, env=None):
+    """The clip store and upload scheduler alone; no Telegram call is ever made."""
+    await run_from_env(is_active, {**(os.environ if env is None else env), "TELEGRAM_INTAKE_TOKEN": ""})
 
 
 if __name__ == "__main__":

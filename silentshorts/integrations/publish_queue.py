@@ -10,8 +10,9 @@ from __future__ import annotations
 import logging
 import os
 import re
+from collections import Counter
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Optional
 
 log = logging.getLogger(__name__)
@@ -26,6 +27,8 @@ DESCRIPTION_CHARS = 5000
 TAG_CHARS = 100
 MAX_TAGS = 30
 DEFAULT_CAP = 6
+DEFAULT_SLOTS = (time(9), time(14), time(19))
+SLOT_DAYS = 60   # how far ahead a free slot is looked for
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,48}$")
 
 # action -> (states it may start from, state it ends in). The only place the
@@ -216,6 +219,37 @@ def reserve_upload(queue: dict, now: datetime) -> Optional[str]:
     return None
 
 
+# --- publish slots --------------------------------------------------------------
+def slot_times() -> tuple:
+    """The times of day in PUBLISH_SLOTS ("09:00,14:00,19:00"), in order."""
+    times = set()
+    for raw in filter(None, (p.strip() for p in os.environ.get("PUBLISH_SLOTS", "").split(","))):
+        try:
+            times.add(datetime.strptime(raw, "%H:%M").time())
+        except ValueError:
+            log.warning("PUBLISH_SLOTS: %r is not a HH:MM time, ignored", raw)
+    return tuple(sorted(times)) or DEFAULT_SLOTS
+
+
+def next_slot(now: datetime, taken, times, zone, cap: int, used_today: int = 0) -> Optional[datetime]:
+    """The first free slot after ``now`` (UTC), or None within SLOT_DAYS.
+
+    ``times`` are times of day in ``zone``; ``taken`` are the times of the clips
+    already scheduled. The cap counts per UTC day, like reserve_upload, so a
+    day's room is ``cap`` minus the uploads started and the clips scheduled in
+    it. An overdue clip has yet to upload, so it takes room today."""
+    taken = [max(t, now) for t in taken]
+    load = Counter(map(utc_day, taken))
+    load[utc_day(now)] += used_today
+    today = now.astimezone(zone).date()
+    for days in range(SLOT_DAYS + 1):
+        for at in times:
+            slot = datetime.combine(today + timedelta(days=days), at, zone).astimezone(timezone.utc)
+            if slot > now and slot not in taken and load[utc_day(slot)] < cap:
+                return slot
+    return None
+
+
 # --- validation -----------------------------------------------------------------
 def _text(raw, name: str, limit: int) -> Optional[str]:
     if raw is None:
@@ -356,8 +390,9 @@ def drive_status(body) -> dict:
     return {"ok": True}
 
 
-async def enqueue(job_id: str, source_raw, clips) -> int:
-    """Add a finished job's clips as pending items. A repeat adds nothing."""
+async def enqueue(job_id: str, source_raw, clips, auto_schedule: bool = False) -> dict:
+    """Add a finished job's clips as pending items. A repeat adds nothing.
+    ``auto_schedule`` also gives each waiting clip of the job the next free slot."""
     bot = _need_bot()
     if not isinstance(job_id, str) or not JOB_ID_RE.match(job_id):
         raise BadValue("job_id is not valid")
@@ -366,11 +401,35 @@ async def enqueue(job_id: str, source_raw, clips) -> int:
                 if isinstance(clip, dict) and bot.enqueue_clip(job_id, i, clip, source))
     if added:
         bot._save()
+    out, news = {"added": added}, "waiting in the publish queue. Schedule them here or in the dashboard."
+    if auto_schedule:
+        scheduled, why = await _fill_slots(bot, job_id)
+        out.update(scheduled=scheduled, not_scheduled=why)
+        if scheduled:
+            news = f"scheduled, the first for {bot._local(scheduled[0]['publish_at'])}."
+        news += f" Not scheduled: {why}." if why else ""
+    if added:
         label = " ".join((source.name or source.kind).split())[:80]
-        await bot.notify(f"{added} new clip{'s' if added != 1 else ''} from {label} "
-                         f"waiting in the publish queue. Schedule them here or in the dashboard.",
-                         queue_button=True)
-    return added
+        await bot.notify(f"{added} new clip{'s' if added != 1 else ''} from {label} {news}", queue_button=True)
+    return out
+
+
+async def _fill_slots(bot, job_id: str) -> tuple:
+    """([{id, publish_at}], why it stopped or None). Clips it could not place
+    stay pending, so nothing is lost and a repeat picks them up."""
+    done = []
+    waiting = [k for k, r in bot.data["clips"].items()
+               if k.rsplit(":", 1)[0] == job_id and state_of(r) == "pending"]
+    for key in waiting:
+        when = bot.next_slot()
+        if when is None:
+            return done, f"no free publish slot in the next {SLOT_DAYS} days"
+        try:
+            await patch(key, {"publish_at": when.isoformat()}, bot)
+        except QueueError as e:
+            return done, str(e).rstrip(".")
+        done.append({"id": key, "publish_at": when.isoformat()})
+    return done, None
 
 
 def _plan(rec: dict, body: dict):
@@ -400,7 +459,7 @@ def _plan(rec: dict, body: dict):
     if action == "retry" and when:
         actions.append("schedule")
     if "schedule" in actions:
-        when = when or _existing_time(rec)
+        when = when or existing_time(rec)
         if when is None:
             raise BadValue("publish_at is required to schedule")
     elif when is not None and action not in (None, "retry"):
@@ -409,7 +468,7 @@ def _plan(rec: dict, body: dict):
     return actions, edits, when
 
 
-def _existing_time(rec: dict) -> Optional[datetime]:
+def existing_time(rec: dict) -> Optional[datetime]:
     try:
         return parse_when(rec.get("at"))
     except BadValue:
