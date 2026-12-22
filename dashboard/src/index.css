@@ -1,4 +1,4 @@
-/* Tokens live in tokens.css (light + dark). Instrument Serif display, Geist body. */
+/* Tokens live in tokens.css (light + dark). */
 /* Noto Serif (hook-overlay font, burned into videos — not UI) is self-hosted
    with the rest of the faces in public/fonts.css: no request to Google. */
 @import './tokens.css';
@@ -23,13 +23,10 @@
     overflow-x: hidden;
   }
 
-  /* Editorial type: serif display for h1, tight tracking on every heading. */
-  h1 { font-family: var(--font-display); font-weight: 400; letter-spacing: var(--tracking-display); line-height: 1.08; }
+  /* Semibold, tightly tracked headings; .font-display is the same voice on any tag. */
+  h1, .font-display { font-weight: 600; }
+  h1 { letter-spacing: var(--tracking-display); line-height: 1.08; }
   h2, h3 { letter-spacing: -0.02em; line-height: 1.2; }
-  /* The "genera ted" gap: with default text-rendering the browser rounds each
-     glyph advance to whole pixels (hinting), which opens a visible hole after
-     the narrow "a" in Instrument Serif at 18-24px. Exact advances fix it. */
-  .font-display, h1, h2, h3 { text-rendering: geometricPrecision; }
   .tabular { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum'; }
 
   /* Touch: iOS zooms the page whenever a focused field renders below 16px, and
@@ -68,9 +65,9 @@
     input[type='range'] { min-height: 44px; }
   }
 
-  /* Desktop floor: 24px for the landing's underlined text links and guide nav. */
+  /* Desktop floor: 24px for underlined text links. */
   @media (min-width: 641px) {
-    a[href].underline, nav[aria-label='Guides and comparisons'] a[href], footer a[href] {
+    a[href].underline {
       display: inline-flex; align-items: center; justify-content: center; min-height: 24px; min-width: 24px; max-width: 100%;
     }
   }
@@ -88,9 +85,8 @@
 }
 
 @layer components {
-  /* hairline card, lit from within — replaces every glass/surface card */
-  .card,
-  .glass-panel {
+  /* hairline card, lit from within */
+  .card {
     background: var(--color-paper-2);
     border: 1px solid var(--color-rule);
     border-radius: var(--radius-card);
@@ -122,11 +118,10 @@
     font-weight: 500;
     letter-spacing: var(--tracking-micro);
     text-transform: uppercase;
-    color: var(--color-ink);
-    opacity: 0.7;
+    color: var(--color-muted);
   }
 
-  /* mono value chip for machine data: 00:42 · 9:16 · $0.65 */
+  /* mono value chip for machine data: 00:42 · 9:16 */
   .readout {
     font-family: var(--font-mono);
     font-size: 10.5px;
@@ -137,21 +132,21 @@
 
   .input-field {
     @apply w-full text-sm text-ink2;
-    background: var(--color-paper-2);
+    background: var(--color-paper);
     border: 1px solid var(--color-rule-2);
     border-radius: var(--radius-input);
     padding: 0.75rem 1rem;
     transition: border-color var(--dur-short) var(--ease-out);
   }
   .input-field::placeholder { color: var(--color-muted); opacity: 0.7; }
-  .input-field:focus { border-color: var(--color-ink); }
+  .input-field:focus { border-color: var(--color-accent); }
+  .input-field:focus-visible { outline-offset: 0; }
 
   .btn-primary {
     @apply inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-medium;
-    /* studio (tokens.css) swaps these for the accent fill and 8px corners */
-    background: var(--btn-primary-bg, var(--color-ink));
-    color: var(--btn-primary-fg, var(--color-paper));
-    border-radius: var(--radius-btn, 999px);
+    background: var(--color-accent);
+    color: var(--color-accent-ink);
+    border-radius: var(--radius-input);
     transition: filter var(--dur-short) var(--ease-out), transform var(--dur-short) var(--ease-out);
   }
   .btn-primary:hover { opacity: 0.88; }
@@ -163,7 +158,7 @@
     @apply inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-medium text-ink;
     background: transparent;
     border: 1px solid var(--color-rule-2);
-    border-radius: var(--radius-btn, 999px);
+    border-radius: var(--radius-input);
     transition: border-color var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out);
   }
   .btn-ghost:hover { border-color: var(--color-ink); background: var(--color-paper-3); }
@@ -173,7 +168,7 @@
   .btn-quiet {
     @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-sm text-ink2;
     background: var(--color-paper-3);
-    border-radius: var(--radius-btn, 999px);
+    border-radius: var(--radius-input);
     transition: filter var(--dur-short) var(--ease-out);
   }
   .btn-quiet:hover { background: var(--color-rule-2); }
@@ -182,12 +177,12 @@
     @apply inline-flex items-center justify-center gap-2 px-4 py-2 text-sm;
     color: var(--color-danger);
     border: 1px solid color-mix(in oklab, var(--color-danger) 40%, transparent);
-    border-radius: var(--radius-btn, 999px);
+    border-radius: var(--radius-input);
     transition: background-color var(--dur-short) var(--ease-out);
   }
   .btn-danger:hover { background: color-mix(in oklab, var(--color-danger) 12%, transparent); }
 
-  .badge-ok, .badge-warn, .badge-danger, .badge-brass, .badge-float {
+  .badge-ok, .badge-warn, .badge-danger, .badge-brass {
     font-family: var(--font-mono);
     font-size: 11px;
     letter-spacing: var(--tracking-micro);
@@ -204,13 +199,6 @@
   .badge-warn   { color: var(--color-warn);   background: color-mix(in oklab, var(--color-warn) 12%, transparent); }
   .badge-danger { color: var(--color-danger); background: color-mix(in oklab, var(--color-danger) 12%, transparent); }
   .badge-brass  { color: var(--color-accent); background: color-mix(in oklab, var(--color-accent) 12%, transparent); }
-  /* Floating badge overlapping a card border ("most popular"): needs an OPAQUE
-     base or the border line shows straight through the pill. */
-  .badge-float  {
-    color: var(--color-accent);
-    background: color-mix(in oklab, var(--color-accent) 12%, var(--color-paper-2));
-  }
-
   /* narrow phones: tighter pill padding so CTA labels stay on one line */
   @media (max-width: 379px) {
     .btn-primary, .btn-ghost { padding-left: 1rem; padding-right: 1rem; }
@@ -224,18 +212,8 @@
     .btn-primary, .btn-ghost, .btn-quiet, .btn-danger { min-height: 44px; }
   }
 
-  /* Studio (the app workspace, html[data-surface="studio"]) ---------------- */
-
-  /* Headings are Geist semibold, not the landing's serif. */
-  html[data-surface='studio'] h1,
-  html[data-surface='studio'] .font-display { font-weight: 600; }
-  html[data-surface='studio'] .eyebrow { color: var(--color-muted); opacity: 1; }
-  /* Fields sit inset in their panel; focus lights them in the accent. */
-  html[data-surface='studio'] .input-field { background: var(--color-paper); }
-  html[data-surface='studio'] .input-field:focus { border-color: var(--color-accent); }
-  html[data-surface='studio'] .input-field:focus-visible { outline-offset: 0; }
   /* A chosen option reads as selected at a glance: accent hairline and tint. */
-  html[data-surface='studio'] .segment[aria-checked='true'] {
+  .segment[aria-checked='true'] {
     border-color: var(--color-accent);
     background: color-mix(in oklab, var(--color-accent) 12%, var(--color-paper-2));
   }
@@ -257,7 +235,7 @@
      much on a small bright screen, and 10.5px mono labels turn to texture. */
   @media (max-width: 639px) {
     .readout { font-size: 11.5px; letter-spacing: 0.06em; }
-    .eyebrow { font-size: 11.5px; letter-spacing: 0.08em; opacity: 0.7; }
+    .eyebrow { font-size: 11.5px; }
   }
 }
 
@@ -306,22 +284,7 @@
   }
 }
 
-@keyframes scan-overlay {
-  0% {
-    top: -20%;
-  }
-
-  100% {
-    top: 100%;
-  }
-}
-
 @keyframes skeleton { to { background-position: -200% 0; } }
-
-@keyframes filament-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.86; }
-}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

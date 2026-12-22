@@ -18,21 +18,12 @@ export default {
         muted: "oklch(var(--c-muted) / <alpha-value>)",
         brass: "oklch(var(--c-accent) / <alpha-value>)",
         brassink: "oklch(var(--c-accent-ink) / <alpha-value>)",
-        coral: "oklch(var(--c-accent-2) / <alpha-value>)",
         ok: "oklch(var(--c-ok) / <alpha-value>)",
         warn: "oklch(var(--c-warn) / <alpha-value>)",
         danger: "oklch(var(--c-danger) / <alpha-value>)",
-        // legacy aliases so untouched files degrade gracefully
-        background: "oklch(var(--c-paper) / <alpha-value>)",
-        surface: "oklch(var(--c-paper-2) / <alpha-value>)",
-        primary: "oklch(var(--c-accent) / <alpha-value>)",
-        accent: "oklch(var(--c-accent-2) / <alpha-value>)",
       },
       fontFamily: {
-        display: "var(--font-display)",
-        body: "var(--font-body)",
         sans: "var(--font-body)",
-        serif: "var(--font-display)",
         mono: "var(--font-mono)",
       },
       borderColor: {
@@ -44,10 +35,6 @@ export default {
         card: "var(--radius-card)",
         input: "var(--radius-input)",
       },
-      boxShadow: {
-        card: "var(--shadow-card)",
-        pop: "var(--shadow-pop)",
-      },
       fontSize: {
         micro: ["10.5px", { letterSpacing: "0.10em" }],
       },
@@ -55,20 +42,14 @@ export default {
         out: "var(--ease-out)",
       },
       animation: {
-        'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
         'fade': 'fadeIn 0.4s var(--ease-out)',
-        // mobile shell: the nav drawer flies in from the edge, sheets rise
-        'slide-in-left': 'slideInLeft 0.24s var(--ease-out)',
+        // modals rise as bottom sheets on phones
         'sheet-up': 'sheetUp 0.26s var(--ease-out)',
       },
       keyframes: {
         fadeIn: {
           from: { opacity: '0' },
           to: { opacity: '1' },
-        },
-        slideInLeft: {
-          from: { transform: 'translateX(-100%)' },
-          to: { transform: 'translateX(0)' },
         },
         sheetUp: {
           from: { transform: 'translateY(12px)', opacity: '0' },

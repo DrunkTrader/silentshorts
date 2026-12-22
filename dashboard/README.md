@@ -1,16 +1,26 @@
-# React + Vite
+# Dashboard
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+React + Vite front end for the FastAPI backend. One page: paste a link or drop a
+video, then edit, caption and download the clips, or send them to the publish queue.
 
-Currently, two official plugins are available:
+```bash
+npm ci
+VITE_PROXY_TARGET=http://localhost:8000 npm run dev   # http://localhost:5173
+```
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+| Command | Does |
+| --- | --- |
+| `npm run dev` | Dev server. Proxies `/api`, `/videos`, `/thumbnails` and `/render`. |
+| `npm run build` | Static build in `dist/` (`Dockerfile`, stage `prod`, serves it with nginx). |
+| `npm run lint` | ESLint, zero warnings allowed. |
+| `npm test` | Node tests for the pure helpers in `src/lib`. |
 
-## React Compiler
+| Variable | Default | Use |
+| --- | --- | --- |
+| `VITE_PROXY_TARGET` | `http://backend:8000` | Backend the dev server proxies to. |
+| `VITE_RENDER_TARGET` | `http://renderer:3100` | Render service the dev server proxies to. |
+| `VITE_API_URL` | empty (same origin) | Backend URL baked into a build. |
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+`src/App.jsx` is the shell and the job flow, `src/components/` the editors and modals,
+`src/lib/` the pure logic, `src/remotion/` the in-browser preview and render. API keys
+stay in the browser's localStorage and travel as request headers.
