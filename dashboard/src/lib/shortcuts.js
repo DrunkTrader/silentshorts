@@ -12,13 +12,13 @@ const OWN_SPACE = 'button, a[href], summary, [role="radio"], [role="checkbox"]';
 
 // 'a', 'shift+z', 'mod+enter', 'space', '[', '?', 'arrowleft'. Shift only
 // shows up in the name for letters and named keys: '?' and '<' already say it.
-export function keyName(e) {
+function keyName(e) {
   const k = e.key === ' ' ? 'space' : e.key.toLowerCase();
   const named = k.length > 1 || /[a-z]/.test(k);
   return `${e.metaKey || e.ctrlKey ? 'mod+' : ''}${e.shiftKey && named ? 'shift+' : ''}${k}`;
 }
 
-export function isTyping(target) {
+function isTyping(target) {
   return !!target?.closest?.(TYPING);
 }
 

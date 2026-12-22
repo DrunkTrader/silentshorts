@@ -1,7 +1,8 @@
 // Pure: where is a job in the pipeline? Derived from /api/status (status,
 // queue, logs) with the markers the backend really prints (main.py prints,
-// transcribe_backends progress, app.py lifecycle lines). Self-host sees the raw
-// lines, cloud sees log_view.friendly_logs, so every rule matches both forms.
+// transcribe_backends progress, app.py lifecycle lines). Rules match the raw
+// lines and their friendly rewording. telegram_bot.py ports this table: keep
+// both in step (a test compares them).
 export const STAGES = [
   { id: 'queued', label: 'Queued' },
   { id: 'transcribing', label: 'Transcribing' },

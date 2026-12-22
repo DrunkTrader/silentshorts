@@ -74,7 +74,7 @@ export function formatWhen(iso) {
 }
 
 export const parseTags = (text) => String(text || '').split(',').map((t) => t.trim()).filter(Boolean);
-export const tagsText = (tags) => (Array.isArray(tags) ? tags.join(', ') : '');
+const tagsText = (tags) => (Array.isArray(tags) ? tags.join(', ') : '');
 
 // Only the fields that differ from the item, in the body shape PATCH expects.
 export function editPatch(item, draft) {

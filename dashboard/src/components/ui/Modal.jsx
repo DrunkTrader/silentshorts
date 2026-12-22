@@ -14,7 +14,6 @@ import { trapTab } from '../../lib/trapTab';
  *  - size: 'sm' | 'md' | 'lg' | 'xl' (max width; default 'md')
  *  - children: body content
  *  - footer: optional node pinned under the body
- *  - hideClose: hide the X button
  */
 const SIZES = {
   sm: 'max-w-sm',
@@ -28,7 +27,7 @@ const SIZES = {
 // so is every dialog under the top one.
 const stack = [];
 
-export default function Modal({ isOpen, onClose, returnFocusRef, title, eyebrow, size = 'md', children, footer, hideClose = false }) {
+export default function Modal({ isOpen, onClose, returnFocusRef, title, eyebrow, size = 'md', children, footer }) {
   const panelRef = useRef(null);
   const overlayRef = useRef(null);
   const closeRef = useRef(onClose);
@@ -98,7 +97,7 @@ export default function Modal({ isOpen, onClose, returnFocusRef, title, eyebrow,
         <div className="sm:hidden pt-2.5 pb-1 flex justify-center shrink-0" aria-hidden="true">
           <span className="w-9 h-1 rounded-full bg-[color:var(--color-rule-2)]" />
         </div>
-        {!hideClose && onClose && (
+        {onClose && (
           <button
             onClick={onClose}
             aria-label="close"

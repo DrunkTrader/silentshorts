@@ -94,7 +94,7 @@ function Strip({ peaks, scenes, duration, progress, onSeek }) {
 // `sceneSource` {jobId, index}: scene boundaries come from the clip's scenes
 // endpoint (an editor-grade call), so they are asked for once, on first intent.
 const ClipCard = forwardRef(function ClipCard(
-  { src, sceneSource, fit = 'contain', boxClass = 'aspect-[9/16]', overlay, className = '', onPlay, onPause, onEnded, onError, onLoadedMetadata, ...rest },
+  { src, sceneSource, overlay, onPlay, onPause, onEnded, onLoadedMetadata },
   forwardedRef,
 ) {
   const videoRef = useRef(null);
@@ -175,13 +175,13 @@ const ClipCard = forwardRef(function ClipCard(
   };
 
   return (
-    <div className={`flex flex-col ${className}`}>
+    <div className="flex flex-col w-full max-w-[calc(52vh*0.5625)] mx-auto shrink-0 sm:max-w-[calc(62vh*0.5625)]">
       <div
         ref={boxRef}
         onPointerEnter={hoverIn}
         onPointerLeave={hoverOut}
         onFocusCapture={askScenes}
-        className={`relative bg-black flex-1 min-h-0 group/video ${boxClass}`}
+        className="relative bg-black flex-1 min-h-0 aspect-[9/16]"
       >
         <video
           ref={videoRef}
@@ -189,16 +189,13 @@ const ClipCard = forwardRef(function ClipCard(
           controls={canHover}
           preload="metadata"
           playsInline
-          data-clip-video
-          className={`w-full h-full ${fit === 'cover' ? 'object-cover' : 'object-contain'}`}
+          className="w-full h-full object-contain"
           onClick={() => { pinned.current = true; }}
-          onLoadedMetadata={(e) => { setDuration(e.target.duration || 0); onLoadedMetadata?.(e); }}
+          onLoadedMetadata={(e) => { setDuration(e.target.duration || 0); onLoadedMetadata(e); }}
           onTimeUpdate={(e) => setProgress(e.target.duration ? e.target.currentTime / e.target.duration : 0)}
-          onPlay={(e) => { setPlaying(true); onPlay?.(e); }}
-          onPause={(e) => { setPlaying(false); onPause?.(e); }}
+          onPlay={(e) => { setPlaying(true); onPlay(e); }}
+          onPause={(e) => { setPlaying(false); onPause(e); }}
           onEnded={onEnded}
-          onError={onError}
-          {...rest}
         />
         {!canHover && (
           <button

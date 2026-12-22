@@ -7,8 +7,6 @@ import HookModal from './HookModal';
 import TranslateModal from './TranslateModal';
 import ClipCard from './ClipCard';
 import Modal from './ui/Modal';
-import WatermarkModal, { watermarkNoticeDismissed } from './WatermarkModal';
-import { useAuth } from '../contexts/AuthContext';
 import { renderInBrowser } from '../lib/renderInBrowser';
 
 const QUIET_BTN = 'group flex flex-col items-center justify-center gap-1 py-2.5 sm:py-2 px-1 rounded-input border border-rule hover:bg-paper3 text-xs lowercase text-ink2 whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed';
@@ -29,7 +27,7 @@ function formatDuration(clip) {
     return `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
 }
 
-export default function ResultCard({ clip, index, jobId, durable, geminiApiKey, elevenLabsKey, isManaged, onPlay, onPause, onBulkSubtitle, clipCount = 1, bulkProgress, initialState = null, onStateChange, onEditClip = null, onReframeClip = null, onUpgrade = null, stacked = false }) {
+export default function ResultCard({ clip, index, jobId, geminiApiKey, elevenLabsKey, onPlay, onPause, onBulkSubtitle, clipCount, bulkProgress, onEditClip, onReframeClip }) {
     // The "why" line is clamped to two lines so cards in a row stay level;
     // when it overflows, a hover (desktop) or tap (touch) shows the whole
     // sentence in a popover that floats over the card instead of growing it.
@@ -46,8 +44,6 @@ export default function ResultCard({ clip, index, jobId, durable, geminiApiKey, 
     }, [clip.why]);
     const [showDescModal, setShowDescModal] = useState(false);
     const [showSubtitleModal, setShowSubtitleModal] = useState(false);
-    const [showWatermarkModal, setShowWatermarkModal] = useState(false);
-    const { plan } = useAuth();
     const videoRef = React.useRef(null);
     // Pristine base clip (no burned subtitles/hook), stable regardless of how
     // clip.video_url mutates after server edits. Used as the compositing base
@@ -60,28 +56,6 @@ export default function ResultCard({ clip, index, jobId, durable, geminiApiKey, 
     };
     const originalVideoUrl = getApiUrl((clip.video_url || '').replace(/[^/]+$/, stripBurns((clip.video_url || '').split('/').pop())));
     const [currentVideoUrl, setCurrentVideoUrl] = useState(getApiUrl(clip.video_url));
-    // Where the <video> element pulls its bytes from. The clips are archived to
-    // R2 anyway, and R2 egress is free and edge-served, while /videos is served
-    // by the same single-worker API process that is running the renders. So play
-    // from R2 when possible.
-    //
-    // ONLY when R2 holds exactly the file the server considers current for this
-    // clip (durable.filename === serverVideoFile). Every server-side edit sends
-    // input_filename: serverVideoFile and rewrites clip.video_url, but the R2
-    // re-archive behind it is fire-and-forget, so for a few seconds the durable
-    // copy is the PRE-edit clip. Preferring it blindly would silently show the
-    // clip without the subtitles/hook the user just burned.
-    //
-    // This is display-only: currentVideoUrl remains the source of truth for the
-    // download button and for every server operation, so no edit can be routed
-    // to the wrong file by this.
-    const [durableSrc, setDurableSrc] = useState(null);
-    const [durableFailed, setDurableFailed] = useState(false);
-    // Switching src reloads the element and restarts playback, so the durable copy
-    // is only ever adopted before the user has touched this player. After an edit
-    // the chase in App.jsx can land while they are watching the result, and losing
-    // their position to save a few seconds of buffering is a bad trade.
-    const [hasPlayed, setHasPlayed] = useState(false);
 
     // A delivered clip is tens of MB, and on a slow link the old silent
     // fetch-then-save took minutes with nothing on screen, which reads as a dead
@@ -131,33 +105,8 @@ export default function ResultCard({ clip, index, jobId, durable, geminiApiKey, 
     // Latest file that exists ON THE SERVER (blob: previews don't count).
     // All server-side operations must chain from this, so burned-in edits
     // (subtitles, hooks, effects) never get silently dropped.
-    // A reopened project seeds it from the persisted project state.
-    const [serverVideoFile, setServerVideoFile] = useState(initialState?.server_file || (clip.video_url || '').split('/').pop());
-    const [videoErrored, setVideoErrored] = useState(false);
+    const [serverVideoFile, setServerVideoFile] = useState((clip.video_url || '').split('/').pop());
     const [resolution, setResolution] = useState(null);
-
-    // Adopt the durable copy only while it matches the current server file, and
-    // pin the first signed URL seen for that file: /api/history mints a fresh
-    // signature on every call, and swapping src mid-playback restarts the video.
-    useEffect(() => {
-        if (durable?.url && durable.filename && durable.filename === serverVideoFile && !hasPlayed) {
-            setDurableSrc((prev) => prev || durable.url);
-        } else {
-            setDurableSrc(null);
-        }
-    }, [durable?.url, durable?.filename, serverVideoFile, hasPlayed]);
-
-    // If the local video failed and a durable R2 URL is (now) available, use it.
-    // Handles the race where the video errors before the durable URL has loaded.
-    // Deliberately NOT version-gated: reaching here means the local file is gone
-    // (retention sweep after a reload), so an older durable copy still beats a
-    // broken player.
-    useEffect(() => {
-        if (videoErrored && durable?.url && currentVideoUrl !== durable.url) {
-            setCurrentVideoUrl(durable.url);
-            setVideoErrored(false);
-        }
-    }, [videoErrored, durable, currentVideoUrl]);
 
     // When an external refresh changes this clip's server file (e.g. bulk
     // subtitles applied from another card), adopt it so the card shows the
@@ -168,8 +117,6 @@ export default function ResultCard({ clip, index, jobId, durable, geminiApiKey, 
         if (serverName && serverName !== serverVideoFile) {
             setServerVideoFile(serverName);
             setCurrentVideoUrl(serverUrl);
-            setDurableFailed(false);
-            setHasPlayed(false);
             if (videoRef.current) videoRef.current.load();
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -201,19 +148,8 @@ export default function ResultCard({ clip, index, jobId, durable, geminiApiKey, 
         return Number.isFinite(secs) ? secs : 30;
     });
 
-    // Accumulate Remotion layers across operations. A reopened project restores
-    // the layers persisted in its project state, so the next edit composes over
-    // them instead of silently dropping previous browser-side work.
-    const [activeLayers, setActiveLayers] = useState(initialState?.active_layers || { subtitles: null, hook: null, effects: null });
-
-    // Report edit state upward (debounced sync to the project record). Skip the
-    // mount run: only user-driven changes are worth persisting.
-    const stateReported = React.useRef(false);
-    useEffect(() => {
-        if (!stateReported.current) { stateReported.current = true; return; }
-        onStateChange?.(index, { activeLayers, serverVideoFile });
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [activeLayers, serverVideoFile]);
+    // Accumulate Remotion layers across operations.
+    const [activeLayers, setActiveLayers] = useState({ subtitles: null, hook: null, effects: null });
 
     // True when the current server file already carries burned-in content.
     // Browser (Remotion) renders compose over the ORIGINAL clip, so using them
@@ -240,21 +176,16 @@ export default function ResultCard({ clip, index, jobId, durable, geminiApiKey, 
         setIsEditing(true);
         setEditError(null);
         try {
-            const apiKey = geminiApiKey || localStorage.getItem('gemini_key');
-
-            // Managed (paid) users get the Gemini key resolved server-side;
-            // only BYOK/self-host needs a local key.
-            if (!apiKey && !isManaged) {
+            if (!geminiApiKey) {
                 throw new Error("Gemini API Key is missing. Please set it in Settings.");
             }
-            const geminiHeaders = apiKey ? { 'X-Gemini-Key': apiKey } : {};
 
             // Try Remotion effects endpoint first
             const effectsRes = hasServerBurns ? null : await apiFetch('/api/effects/generate', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    ...geminiHeaders
+                    'X-Gemini-Key': geminiApiKey
                 },
                 body: JSON.stringify({
                     job_id: jobId,
@@ -286,7 +217,7 @@ export default function ResultCard({ clip, index, jobId, durable, geminiApiKey, 
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    ...geminiHeaders
+                    'X-Gemini-Key': geminiApiKey
                 },
                 body: JSON.stringify({
                     job_id: jobId,
@@ -608,50 +539,26 @@ export default function ResultCard({ clip, index, jobId, durable, geminiApiKey, 
         }
     };
 
-    // Browser-rendered previews (Remotion) live in a blob: URL that exists only
-    // in this tab, so they always win over the durable copy.
-    const playbackUrl = (durableSrc && !durableFailed && !String(currentVideoUrl || '').startsWith('blob:'))
-        ? durableSrc
-        : currentVideoUrl;
-
     const durationReadout = formatDuration(clip);
 
     return (
-        <div className={`card card-hover overflow-hidden flex flex-col group animate-fade ${stacked ? '' : 'md:flex-row md:min-h-[420px]'}`} style={{ animationDelay: `${index * 0.1}s` }}>
-            {/* Left: Video Preview — 9:16 column matching the fixed card height */}
+        <div className={`card card-hover overflow-hidden flex flex-col group animate-fade`} style={{ animationDelay: `${index * 0.1}s` }}>
             {/* A full-width 9:16 preview on a phone is ~640px tall on its own,
                 which pushed the title, captions and every action off-screen.
                 Capping the height and centring keeps the whole card scannable
                 without letterboxing the clip. */}
             <ClipCard
                 ref={videoRef}
-                src={playbackUrl}
+                src={currentVideoUrl}
                 sceneSource={jobId ? { jobId, index } : null}
-                className={`w-full max-w-[calc(52vh*0.5625)] mx-auto shrink-0 ${stacked ? 'sm:max-w-[calc(62vh*0.5625)]' : 'md:max-w-none md:mx-0 md:w-[236px]'}`}
-                boxClass={stacked ? 'aspect-[9/16]' : 'aspect-[9/16] md:aspect-auto'}
                 onLoadedMetadata={(e) => {
                     if (e.target.videoWidth) setResolution(`${e.target.videoWidth}×${e.target.videoHeight}`);
                 }}
-                onError={() => {
-                    // The durable copy is unreachable (signature expired after an
-                    // hour on an idle tab, object purged) → serve from the API for
-                    // the rest of this card's life.
-                    if (playbackUrl === durableSrc) {
-                        setDurableFailed(true);
-                        return;
-                    }
-                    // Local /videos/ file gone (e.g. cleaned up after a reload) →
-                    // fall back to the durable R2 copy for managed users. If the
-                    // durable URL hasn't loaded yet, the effect above retries.
-                    if (durable?.url && currentVideoUrl !== durable.url) setCurrentVideoUrl(durable.url);
-                    else setVideoErrored(true);
-                }}
                 onPlay={() => {
-                    setHasPlayed(true);
                     const currentTime = videoRef.current ? videoRef.current.currentTime : 0;
-                    onPlay && onPlay(clip.start + currentTime);
+                    onPlay(clip.start + currentTime);
                 }}
-                onPause={() => onPause && onPause()}
+                onPause={onPause}
                 onEnded={() => {
                     if (videoRef.current) {
                         videoRef.current.currentTime = 0;
@@ -699,7 +606,6 @@ export default function ResultCard({ clip, index, jobId, durable, geminiApiKey, 
                 </>)}
             />
 
-            {/* Right: Content & Details */}
             <div className="flex-1 p-4 md:p-5 flex flex-col overflow-hidden min-w-0">
                 <div className="mb-4">
                     <h3 className="text-base font-medium text-ink leading-tight line-clamp-2 mb-2 break-words" title={clip.video_title_for_youtube_short}>
@@ -795,25 +701,21 @@ export default function ResultCard({ clip, index, jobId, durable, geminiApiKey, 
 
                 {/* Actions Footer */}
                 <div className="grid grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(104px,1fr))] auto-rows-fr gap-2 mt-auto pt-4 border-t border-rule [&>*:last-child:nth-child(odd)]:col-span-2 sm:[&>*:last-child:nth-child(odd)]:col-span-1">
-                    {onEditClip && (
-                        <button
-                            onClick={() => onEditClip(index)}
-                            className={QUIET_BTN}
-                        >
-                            <Scissors size={16} className="text-muted group-hover:text-brass transition-colors shrink-0" />
-                            edit clip
-                        </button>
-                    )}
+                    <button
+                        onClick={() => onEditClip(index)}
+                        className={QUIET_BTN}
+                    >
+                        <Scissors size={16} className="text-muted group-hover:text-brass transition-colors shrink-0" />
+                        edit clip
+                    </button>
 
-                    {onReframeClip && (
-                        <button
-                            onClick={() => onReframeClip(index)}
-                            className={QUIET_BTN}
-                        >
-                            <Crosshair size={16} className="text-muted group-hover:text-brass transition-colors shrink-0" />
-                            reframing
-                        </button>
-                    )}
+                    <button
+                        onClick={() => onReframeClip(index)}
+                        className={QUIET_BTN}
+                    >
+                        <Crosshair size={16} className="text-muted group-hover:text-brass transition-colors shrink-0" />
+                        reframing
+                    </button>
 
                     <button
                         onClick={handleAutoEdit}
@@ -853,16 +755,7 @@ export default function ResultCard({ clip, index, jobId, durable, geminiApiKey, 
                     </button>
 
                     <button
-                        onClick={(e) => {
-                            e.preventDefault();
-                            // Free clips are watermarked — surface the upsell once
-                            // before the first download, then get out of the way.
-                            if (plan === 'free' && !watermarkNoticeDismissed(jobId)) {
-                                setShowWatermarkModal(true);
-                                return;
-                            }
-                            downloadClip();
-                        }}
+                        onClick={downloadClip}
                         className={QUIET_BTN}
                     >
                         <Download size={16} className="text-muted group-hover:text-brass transition-colors shrink-0" />
@@ -918,14 +811,14 @@ export default function ResultCard({ clip, index, jobId, durable, geminiApiKey, 
                 isOpen={showSubtitleModal}
                 onClose={() => setShowSubtitleModal(false)}
                 onGenerate={handleSubtitle}
-                onApplyAll={onBulkSubtitle ? async (options) => {
+                onApplyAll={async (options) => {
                     await onBulkSubtitle(options);
                     setShowSubtitleModal(false);
-                } : undefined}
+                }}
                 onRemove={handleRemoveSubtitles}
                 bulkCount={clipCount}
                 bulkProgress={bulkProgress}
-                isProcessing={isSubtitling || (bulkProgress?.running ?? false)}
+                isProcessing={isSubtitling || bulkProgress.running}
                 videoUrl={originalVideoUrl}
                 jobId={jobId}
                 clipIndex={index}
@@ -956,17 +849,6 @@ export default function ResultCard({ clip, index, jobId, durable, geminiApiKey, 
                 videoUrl={currentVideoUrl}
                 hasApiKey={!!elevenLabsKey}
             />
-
-            {showWatermarkModal && (
-                <WatermarkModal
-                    source="download"
-                    jobId={jobId}
-                    onUpgrade={onUpgrade}
-                    onClose={() => setShowWatermarkModal(false)}
-                    onContinue={downloadClip}
-                />
-            )}
-
         </div>
     );
 }

@@ -11,16 +11,12 @@ import { ShortVideo } from '../remotion/compositions/ShortVideo';
  * @param {number} props.durationInSeconds - Video duration in seconds
  * @param {object|null} props.subtitles - SubtitleConfig or null
  * @param {object|null} props.hook - HookConfig or null
- * @param {object|null} props.effects - EffectsConfig or null
- * @param {string} [props.className] - Additional CSS classes
  */
 export default function RemotionPreview({
     videoUrl,
     durationInSeconds = 30,
     subtitles = null,
     hook = null,
-    effects = null,
-    className = '',
 }) {
     const fps = 30;
     const durationInFrames = Math.max(1, Math.round(durationInSeconds * fps));
@@ -34,13 +30,13 @@ export default function RemotionPreview({
             height: 1920,
             subtitles,
             hook,
-            effects,
+            effects: null,
         }),
-        [videoUrl, durationInFrames, subtitles, hook, effects]
+        [videoUrl, durationInFrames, subtitles, hook]
     );
 
     return (
-        <div className={`w-full h-full ${className}`}>
+        <div className="w-full h-full">
             <Player
                 component={ShortVideo}
                 inputProps={inputProps}

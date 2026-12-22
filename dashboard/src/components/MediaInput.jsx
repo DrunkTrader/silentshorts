@@ -1,8 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Upload, FileVideo, X, Info, Loader2, ChevronDown, ArrowRight } from 'lucide-react';
-import { track } from '../lib/analytics';
-import { getApiUrl } from '../config';
-import SourceCost from './SourceCost';
+import { Upload, FileVideo, X, Info, ChevronDown, ArrowRight } from 'lucide-react';
+import { parseTimecode } from '../lib/timecode';
 import Button from './ui/Button';
 import Card from './ui/Card';
 import Chip from './ui/Chip';
@@ -18,6 +16,8 @@ const SUPPORTED_PLATFORMS = [
 // says so the moment the file is picked (a 27 s upload used to end in a bare
 // "That run failed").
 const MIN_SOURCE_SECONDS = 45;
+// Shortest stretch the API accepts (app.MIN_RANGE_SECONDS).
+const MIN_RANGE_SECONDS = 60;
 
 const store = {
     get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
@@ -51,13 +51,12 @@ const FORMATS = [
     { value: 'horizontal', label: '16:9', hint: 'Keep landscape · YouTube', w: 18, h: 10 },
 ];
 
-export default function MediaInput({ onProcess, isProcessing }) {
-    const [youtubeUrlEnabled, setYoutubeUrlEnabled] = useState(true);
+export default function MediaInput({ onProcess, urlEnabled }) {
     const [url, setUrl] = useState('');
     const [file, setFile] = useState(null);
     // One surface: a picked file wins, otherwise the field holds a link.
     const mode = file ? 'file' : 'url';
-    const [error, setError] = useState(null); // {field: 'url' | 'ack', text}
+    const [error, setError] = useState(null); // {field: 'url' | 'range' | 'ack', text}
     const [dragging, setDragging] = useState(false);
     const urlRef = useRef(null);
     const ackRef = useRef(null);
@@ -65,8 +64,10 @@ export default function MediaInput({ onProcess, isProcessing }) {
     const [fileSeconds, setFileSeconds] = useState(null);
     const fileTooShort = fileSeconds != null && fileSeconds < MIN_SOURCE_SECONDS;
     const [acknowledged, setAcknowledged] = useState(false);
-    // {start, end} in seconds when the user picked a stretch under the cost line.
-    const [range, setRange] = useState(null);
+    // Clip only this stretch of the source ("2:10" or seconds); blank = start / end.
+    const [rangeStart, setRangeStart] = useState('');
+    const [rangeEnd, setRangeEnd] = useState('');
+    const rangeRef = useRef(null);
     const [outputFormat, setOutputFormat] = useState('vertical'); // vertical | horizontal | square
     const [showInfo, setShowInfo] = useState(false);
     // Advanced generation controls — empty string means "let the AI decide",
@@ -116,26 +117,9 @@ export default function MediaInput({ onProcess, isProcessing }) {
         let cancelled = false;
         setFileSeconds(null);
         if (!file) return undefined;
-        readVideoDuration(file).then((d) => {
-            if (cancelled) return;
-            setFileSeconds(d);
-            if (d != null && d < MIN_SOURCE_SECONDS) {
-                track('SourceTooShort', { props: { seconds: String(Math.round(d)) } });
-            }
-        });
+        readVideoDuration(file).then((d) => { if (!cancelled) setFileSeconds(d); });
         return () => { cancelled = true; };
     }, [file]);
-
-    useEffect(() => {
-        fetch(getApiUrl('/api/config'))
-            .then((r) => r.ok ? r.json() : null)
-            .then((cfg) => {
-                if (cfg && cfg.youtubeUrlEnabled === false) {
-                    setYoutubeUrlEnabled(false);
-                }
-            })
-            .catch(() => {});
-    }, []);
 
     const fail = (field, text, ref) => {
         setError({ field, text });
@@ -153,6 +137,18 @@ export default function MediaInput({ onProcess, isProcessing }) {
             fail('ack', 'Tick the box to confirm you have the rights to this video.', ackRef);
             return;
         }
+        const sourceStart = parseTimecode(rangeStart);
+        const sourceEnd = parseTimecode(rangeEnd);
+        // An open end runs to the end of the source, known only for a local file.
+        const stretch = (sourceEnd ?? fileSeconds ?? Infinity) - (sourceStart ?? 0);
+        let rangeError = '';
+        if (Number.isNaN(stretch)) rangeError = 'Write the start and end as minutes:seconds, like 2:10.';
+        else if ((sourceStart || sourceEnd) && stretch < MIN_RANGE_SECONDS) rangeError = `Pick at least ${MIN_RANGE_SECONDS} seconds of the video to clip.`;
+        if (rangeError) {
+            setShowAdvanced(true);
+            fail('range', rangeError, rangeRef);
+            return;
+        }
         setError(null);
         const advanced = {
             targetClips: targetClips || null,
@@ -161,8 +157,8 @@ export default function MediaInput({ onProcess, isProcessing }) {
             autoHook,
             autoHookStyle,
             layout,
-            sourceStart: range ? Math.round(range.start) : null,
-            sourceEnd: range ? Math.round(range.end) : null,
+            sourceStart,
+            sourceEnd,
         };
         if (mode === 'url' && url) {
             onProcess({ type: 'url', payload: url.trim(), acknowledged: true, outputFormat, ...advanced });
@@ -185,7 +181,7 @@ export default function MediaInput({ onProcess, isProcessing }) {
 
     const fmtSize = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
     const empty = mode === 'url' && !url.trim();
-    const advancedSet = targetClips || clipMinSeconds || clipMaxSeconds || !autoHook || layout !== 'auto';
+    const advancedSet = targetClips || clipMinSeconds || clipMaxSeconds || !autoHook || layout !== 'auto' || rangeStart || rangeEnd;
 
     return (
         <Card
@@ -195,11 +191,11 @@ export default function MediaInput({ onProcess, isProcessing }) {
             onDrop={handleDrop}
         >
             <form onSubmit={handleSubmit} noValidate>
-                <div data-tutorial="source-tabs">
+                <div>
                     <label htmlFor="source-url" className="eyebrow block mb-2">
-                        {file ? 'Your video' : youtubeUrlEnabled ? 'Paste a link or drop a video' : 'Drop a video'}
+                        {file ? 'Your video' : urlEnabled ? 'Paste a link or drop a video' : 'Drop a video'}
                     </label>
-                    <div data-tutorial="drop-zone">
+                    <div>
                         {file ? (
                             <div className="flex items-center gap-3 rounded-input border border-rule2 bg-paper2 pl-3 pr-1.5 py-1.5 min-w-0 animate-fade" data-testid="file-chip">
                                 <FileVideo size={18} className="shrink-0 text-muted" aria-hidden="true" />
@@ -218,7 +214,7 @@ export default function MediaInput({ onProcess, isProcessing }) {
                             </div>
                         ) : (
                             <div className="flex flex-col sm:flex-row gap-2">
-                                {youtubeUrlEnabled && (
+                                {urlEnabled && (
                                     <div className="relative flex-1 min-w-0">
                                         <input
                                             id="source-url"
@@ -289,16 +285,8 @@ export default function MediaInput({ onProcess, isProcessing }) {
                     )}
                 </div>
 
-                <SourceCost
-                    mode={mode}
-                    url={url}
-                    fileSeconds={fileSeconds}
-                    range={range}
-                    onRangeChange={setRange}
-                />
-
                 {/* Output format: one compact row, the selected one names its destinations */}
-                <div className="mt-4" data-tutorial="output-format" role="group" aria-label="Output format">
+                <div className="mt-4" role="group" aria-label="Output format">
                     <p className="eyebrow mb-2">
                         Output format <span className="normal-case tracking-normal opacity-80">· {FORMATS.find((f) => f.value === outputFormat).hint}</span>
                     </p>
@@ -376,6 +364,26 @@ export default function MediaInput({ onProcess, isProcessing }) {
                                 Targets, not guarantees: the AI returns fewer clips when the
                                 material doesn't hold them. Leave blank to let it decide.
                             </p>
+                            <div className="col-span-1 sm:col-span-3 flex flex-wrap items-center gap-2 pt-3 sm:pt-2 border-t border-rule">
+                                <span className="text-xs text-ink2 mr-auto">clip only part of the video</span>
+                                <input
+                                    ref={rangeRef}
+                                    value={rangeStart}
+                                    onChange={(e) => { setRangeStart(e.target.value); if (error?.field === 'range') setError(null); }}
+                                    placeholder="from 0:00"
+                                    aria-label="clip from (minutes:seconds)"
+                                    aria-invalid={error?.field === 'range' || undefined}
+                                    className="input-field !w-28 text-xs py-1.5"
+                                />
+                                <input
+                                    value={rangeEnd}
+                                    onChange={(e) => { setRangeEnd(e.target.value); if (error?.field === 'range') setError(null); }}
+                                    placeholder="to the end"
+                                    aria-label="clip to (minutes:seconds)"
+                                    aria-invalid={error?.field === 'range' || undefined}
+                                    className="input-field !w-28 text-xs py-1.5"
+                                />
+                            </div>
                             <div className="col-span-1 sm:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-3 sm:pt-1 border-t border-rule">
                                 <span className="text-xs text-ink2">vertical layout</span>
                                 <select
@@ -447,22 +455,11 @@ export default function MediaInput({ onProcess, isProcessing }) {
 
                 <Button
                     type="submit"
-                    data-tutorial="generate"
-                    disabled={isProcessing || empty || fileTooShort}
-                    aria-disabled={isProcessing || empty || fileTooShort}
+                    disabled={empty || fileTooShort}
                     className="w-full mt-4"
                 >
-                    {isProcessing ? (
-                        <>
-                            <Loader2 size={16} className="animate-spin" />
-                            Processing video...
-                        </>
-                    ) : (
-                        <>
-                            Create clips
-                            <ArrowRight size={16} aria-hidden="true" />
-                        </>
-                    )}
+                    Create clips
+                    <ArrowRight size={16} aria-hidden="true" />
                 </Button>
             </form>
         </Card>

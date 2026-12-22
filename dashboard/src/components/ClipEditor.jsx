@@ -4,9 +4,8 @@ import {
     AlertCircle, Undo2, Redo2, ChevronsRight, ChevronsLeft,
     PanelLeft, PanelLeftClose, Film, Keyboard,
 } from 'lucide-react';
-import { getApiUrl, withParam } from '../config';
-import { apiFetch, apiJson, QuotaError, openQuotaWall } from '../lib/api';
-import { useAuth } from '../contexts/AuthContext';
+import { getApiUrl } from '../config';
+import { apiFetch, apiJson } from '../lib/api';
 import { useShortcuts, useDialog } from '../lib/shortcuts';
 import ShortcutHelp from './ShortcutHelp';
 import WaveformPicker from './WaveformPicker';
@@ -99,7 +98,6 @@ function editorReducer(state, action) {
 }
 
 export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRerendered }) {
-    const { refreshMe } = useAuth();
     const [edl, setEdl] = useState(null);
     const [loadError, setLoadError] = useState(null);
     const [state, dispatch] = useReducer(editorReducer, { segments: [], selected: 0, past: [], future: [], pendingBase: null });
@@ -836,17 +834,10 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
             setRenderedFraming(data.framing || 'auto');
             setFraming(data.framing || 'auto');
             dispatch({ type: 'init', segments: data.recipe.segments.map((s) => ({ ...s })) });
-            setPreviewUrl(withParam(getApiUrl(data.new_video_url), 't', Date.now()));
+            setPreviewUrl(`${getApiUrl(data.new_video_url)}?t=${Date.now()}`);
             onRerendered?.(clipIndex, data);
-            refreshMe();
         } catch (e) {
-            if (e instanceof QuotaError) {
-                refreshMe();
-                setRenderError(`not enough minutes left (needs ${e.minutesRequired ?? '?'}, ${e.minutesRemaining ?? 0} remaining)`);
-                openQuotaWall(e, 'clip_editor');
-            } else {
-                setRenderError(e.message || 're-render failed');
-            }
+            setRenderError(e.message || 're-render failed');
         } finally {
             setRendering(false);
         }
@@ -1140,10 +1131,7 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
                 <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                     <div className="text-right hidden sm:block">
                         <p className="readout">DURATION · {fmt(total)}</p>
-                        <p className="readout mt-1">
-                            {needsSourcePath ? 'PATH · FULL RE-FRAME' : 'PATH · FAST RECUT'}
-                            {edl.rerender_minutes > 0 && ` · ≈${Math.max(1, Math.ceil(total / 60))} MIN`}
-                        </p>
+                        <p className="readout mt-1">{needsSourcePath ? 'PATH · FULL RE-FRAME' : 'PATH · FAST RECUT'}</p>
                     </div>
                     {sourceAvailable && (
                         <button

@@ -5,12 +5,12 @@ const LABEL = { queued: 'Queued', transcribing: 'Transcribing', scoring: 'Scorin
 
 // One pill for the job state. The dot pulses while work is running (the global
 // reduced-motion rule stills it). aria-live announces each stage change.
-export default function StatusChip({ stage, failed = false, className = '' }) {
+export default function StatusChip({ stage, failed }) {
   const live = !failed && stage !== 'done' && stage !== 'queued';
   return (
     <Chip
       tone={failed ? 'danger' : TONE[stage] || 'neutral'}
-      className={`transition-colors duration-200 ${className}`}
+      className="transition-colors duration-200"
       role="status"
       aria-live="polite"
       data-stage={failed ? 'failed' : stage}

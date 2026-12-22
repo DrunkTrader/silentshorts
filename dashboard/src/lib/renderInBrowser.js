@@ -11,8 +11,6 @@ import { ShortVideo } from '../remotion/compositions/ShortVideo';
  * @param {object|null} params.subtitles - SubtitleConfig
  * @param {object|null} params.hook - HookConfig
  * @param {object|null} params.effects - EffectsConfig
- * @param {function} [params.onProgress] - Progress callback (0-1)
- * @param {AbortSignal} [params.signal] - Abort signal for cancellation
  * @returns {Promise<string>} Blob URL of the rendered MP4
  */
 export async function renderInBrowser({
@@ -21,8 +19,6 @@ export async function renderInBrowser({
     subtitles = null,
     hook = null,
     effects = null,
-    onProgress,
-    signal,
 }) {
     const fps = 30;
     const durationInFrames = Math.max(1, Math.round(durationInSeconds * fps));
@@ -51,24 +47,8 @@ export async function renderInBrowser({
         videoCodec: 'h264',
         videoBitrate: 'high',
         audioCodec: 'aac',
-        onProgress: onProgress
-            ? ({ progress }) => onProgress(progress)
-            : undefined,
-        signal,
     });
 
     const blob = await getBlob();
     return URL.createObjectURL(blob);
-}
-
-/**
- * Triggers a download of a blob URL as an MP4 file.
- */
-export function downloadBlobUrl(blobUrl, filename = 'output.mp4') {
-    const link = document.createElement('a');
-    link.href = blobUrl;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
 }
