@@ -256,6 +256,7 @@ openclaw skills install @DrunkTrader/silentshorts
 
 - [Telegram intake bot](docs/telegram-bot.md). Send a link or a short video to your own bot and get the clips back in the chat.
 - [YouTube upload without n8n](docs/youtube-upload.md). A built-in receiver for the bot's upload webhook.
+- [Google Drive to YouTube with n8n](docs/n8n.md). Drop a video into a Drive folder; its clips go up on YouTube at your publish times.
 - [Drive pipeline](docs/drive-pipeline.md). Drop a video into a Google Drive folder and get the clips back on Drive.
 
 ## Configuration

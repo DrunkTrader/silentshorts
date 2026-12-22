@@ -141,10 +141,20 @@ YOUTUBE_CATEGORY_ID=
 YOUTUBE_DEFAULT_PRIVACY=
 # uploads started per UTC day (default 6; see Quota)
 YOUTUBE_DAILY_CAP=
+# times of day, in TELEGRAM_TIMEZONE, for auto-scheduled clips (default 09:00,14:00,19:00)
+PUBLISH_SLOTS=
 ```
 A clip with no visibility of its own gets the saved default when its upload
 starts, not when it was queued. Past the daily cap the bot refuses manual
 uploads with a message, and scheduled clips wait for the next UTC day.
+`POST /api/publish-queue/enqueue` with `"auto_schedule": true` gives each waiting
+clip of the job the next free slot, up to 60 days ahead, and answers with
+`scheduled` (id and time of each) and `not_scheduled` (why it stopped, or null).
+
+The Telegram bot runs the queue. Without a bot token the API runs it alone, as
+long as `N8N_UPLOAD_WEBHOOK_URL` and `N8N_WEBHOOK_SECRET` are set (not when
+`FEATURE_YOUTUBE_UPLOAD=0`).
+
 ## Private-only uploads (unaudited projects)
 
 Google has locked videos uploaded through unaudited API projects to private

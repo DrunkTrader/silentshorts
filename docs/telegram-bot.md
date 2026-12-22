@@ -234,8 +234,8 @@ YouTube upload needs a webhook receiver that implements the multipart
 contract below. The API ships one: point `N8N_UPLOAD_WEBHOOK_URL` at
 `http://127.0.0.1:<API port>/api/integrations/youtube/upload`, set
 `N8N_WEBHOOK_SECRET`, and sign in to YouTube once (setup in
-[youtube-upload.md](youtube-upload.md)). Any other compatible receiver (n8n,
-...) works too. With both set, each clip gets four buttons: Upload to YouTube,
+[youtube-upload.md](youtube-upload.md)). An n8n workflow for the same contract is in
+[n8n.md](n8n.md); any other compatible receiver works too. With both set, each clip gets four buttons: Upload to YouTube,
 Skip, Edit title, Schedule upload. Without the URL (or with the URL but no
 secret) the clips come without buttons and `/help` says so.
 
