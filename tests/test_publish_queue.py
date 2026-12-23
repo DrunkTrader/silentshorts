@@ -218,8 +218,8 @@ def test_facade_is_off_without_a_bot():
 
 def test_enqueue_adds_pending_items_once_and_tells_the_chats(rig):
     async def go():
-        assert await pq.enqueue(JOB, drive(), [CLIP, {**CLIP, "video_title_for_youtube_short": "B"}]) == 2
-        assert await pq.enqueue(JOB, drive(), [CLIP, CLIP]) == 0
+        assert await pq.enqueue(JOB, drive(), [CLIP, {**CLIP, "video_title_for_youtube_short": "B"}]) == {"added": 2}
+        assert await pq.enqueue(JOB, drive(), [CLIP, CLIP]) == {"added": 0}
     run(go())
     items = {i["id"]: i for i in pq.view()["items"]}
     assert set(items) == {key(0), key(1)}
