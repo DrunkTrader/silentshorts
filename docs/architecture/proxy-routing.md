@@ -1,12 +1,10 @@
-# Download routing and paid proxy accounting (`silentshorts/cloud/proxy_ledger.py`)
+# Download routing (yt-dlp)
 
 ## Route order
 
 Downloads go **direct → static ISP proxies (`STATIC_PROXY_URLS`, flat rate) →
-per-GB proxy (`PROXY_URL`)**. The duration probe
-(`silentshorts/cloud/metering.probe_url_minutes`) follows the same order, with one extra free
-step before any per-GB attempt: the fallback clients through a static
-(`fallback-static`).
+per-GB proxy (`PROXY_URL`)**. Both proxies are optional; with neither set every
+download is direct.
 
 ## yt-dlp clients
 
@@ -20,80 +18,41 @@ old `best[ext=mp4]` spec was itself the 360p progressive file).
 
 ## Cookies: first attempt with, second without
 
-The probe carries `YOUTUBE_COOKIES`, like the download does: an anonymous probe
-from datacenter IPs gets "Sign in to confirm you're not a bot" in bursts, while
-the authenticated request goes through the same IPs. But the **first** attempt
-on a route carries the cookies and the second drops them, on the probe as on the
-download: with cookies YouTube answers UNPLAYABLE for every client on a share of
-videos, while the same video anonymously on the same IP returns 1080p. Without
-the anonymous second attempt the probe reads a cookie problem as an IP problem
-and escalates to the per-GB proxy, which carries the same cookies and fails
-identically.
+An anonymous request from a datacenter IP gets "Sign in to confirm you're not a
+bot" in bursts, while the authenticated one goes through. But with cookies YouTube
+answers UNPLAYABLE for every client on a share of videos, while the same video
+anonymously on the same IP returns 1080p. So the first attempt on a route carries
+`YOUTUBE_COOKIES` and the second drops them.
 
 ## When the per-GB proxy is allowed
 
-- The probe reaches it **only** when a static route failed for a reason another
+- For split-screen links **only** when a free route failed for a reason another
   IP can fix (`static_failure_warrants_paid`: bot-check, 403/429, proxy/network
   errors). Never for a private/removed/members-only video, an uploader's country
   block, or a live stream with no duration (those fail the same on every IP).
 - **Never for a non-YouTube URL** (Twitch, Kick, Rumble, product pages...).
-- Both probe and download pass `noplaylist`: a `watch?v=X&list=...` or mix link
+- Every download passes `noplaylist`: a `watch?v=X&list=...` or mix link
   is the one video the user was watching; otherwise yt-dlp walks the whole list
   and dies on an entry nobody pasted.
-- The probe keeps **every** attempt's error per static route, not the last one:
-  the anonymous retry ends in a bot-check by design, and an age-gate from the
-  cookie attempt is the real verdict, so it must not be overwritten into an
-  escalation.
 - A URL that is not one video is refused by path before any request
   (`yt_clients.youtube_non_video_reason`): `noplaylist` does nothing for those.
   That check is an **allowlist** of the paths that carry a video id, not a
   denylist of known bad pages (hashtag pages and legacy `/<vanity>` channel URLs
   slipped through a denylist).
-- YouTube can bot-check anonymous requests from every non-residential IP
-  **per video** (the same video fails on all of them whatever the client; only
-  an authenticated session or a residential IP gets through). So when the probe
-  saw every static bot-checked and the paid proxy answer, the job carries
-  `DOWNLOAD_SKIP_STATICS=1` (`metering.pop_statics_bot_checked`, also in the
-  resume manifest) and `plan_download_attempts` goes straight to the paid
-  attempts instead of repeating anonymous hits for the same verdict.
-- `PAID_PROXY_DAILY_MB` (default 500) is the hard ceiling: past it the paid
-  proxy is dropped from the probe and from every new job's env until UTC
-  midnight (`reserve_process_minutes` sets `request.state.paid_allowed`;
-  `run_job` checks again when a queued job starts). Thumbnail Studio downloads
-  run in the API process and take `allow_paid` / `route_out` from
-  `download_youtube_video` instead of the env.
-- Do not keep `PROXY_URL` in a local `.env`: every local `silentshorts/pipeline/main.py` run would then
-  bill the per-GB proxy.
+- `PROXY_URL` in `.env` means a failed free download is retried on the per-GB
+  proxy and billed.
 
-## Range jobs: audio first, then pieces (self-host)
+## Range jobs: audio first, then pieces
 
-A self-host YouTube URL job downloads **twice** through the same ladder
+A YouTube URL job downloads **twice** through the same ladder
 (`_download_youtube_video`, one attempt plan): first the audio track alone
 (`audio_only`, `bestaudio[ext=m4a]/bestaudio`), then, after the clips are
 picked, only the padded ranges of video (`ranges`, one yt-dlp session, pieces
 re-encoded from their requested start). Same routes, cookies first / anonymous
 second, 1080p except 720p on the per-GB proxy, `noplaylist`, ssrf guard.
 Audio is required, so it may take the paid route when direct and static fail.
-`RANGE_DOWNLOAD=0`, Cloud (`BILLING_ENABLED`), source caps, `--skip-analysis`,
+`RANGE_DOWNLOAD=0`, a chosen source range, `--skip-analysis`,
 `--transcript` and non-YouTube URLs keep the single full download.
 
-Each call prints its own `PROXY_ROUTE=` / `PROXY_BYTES=`; `silentshorts/api/app.py` sums the
-bytes and merges the routes (`proxy_ledger.merge_routes`). The ffmpeg section
-downloader reports only each finished piece's file size, which is also the
-floor used for paid bytes (a lower bound of the wire bytes). A source with no
+A source with no
 audio-only stream stops after one attempt and falls back to the full download.
-
-## Ledger and alerts
-
-`silentshorts/pipeline/main.py` prints `PROXY_ROUTE=<json>` after every download (winner, paid bytes
-across all attempts including failed paid ones, each free attempt's error);
-`silentshorts/api/app.py` persists it as a `proxy_usage` row at job end and alerts when the paid
-proxy carried bytes, folding a burst into one message per 5 min. The table, not
-the in-memory monthly counter or the rotating container log, is what answers
-"what did this day cost".
-
-The watcher probes the static pool against a real YouTube watch page (playable
-markers), not a generic connectivity endpoint: YouTube can refuse the static IPs
-while other hosts keep answering. When `YOUTUBE_COOKIES` is set it also checks
-the ytcfg `LOGGED_IN` marker and alerts on the first probe that says the session
-is gone (`silentshorts/cloud/alerts.py`).

@@ -1,11 +1,11 @@
 ---
 name: get-started
-description: Use SilentShorts to turn a long video (YouTube link or video file) into vertical 9:16 clips with captions and titles, restyle or re-cut those clips, and publish them to TikTok, Instagram Reels and YouTube Shorts. Use when the user wants shorts, reels or clips from a video, the best moments of a podcast or interview, or to post a clip.
+description: Use SilentShorts to turn a long video (YouTube link or video file) into vertical 9:16 clips with captions and titles, restyle or re-cut those clips. Use when the user wants shorts, reels or clips from a video, the best moments of a podcast or interview, or to post a clip.
 ---
 
 # SilentShorts: long video to vertical clips
 
-SilentShorts downloads, transcribes and analyses the video on its own servers,
+SilentShorts downloads, transcribes and analyses the video itself,
 picks the strongest moments and renders 30-60 s vertical clips with
 word-by-word captions and an AI-written title. A job takes minutes.
 
@@ -35,15 +35,6 @@ word-by-word captions and an AI-written title. A job takes minutes.
   at a time, highlight colour, font, size).
 - **Re-cut:** `recut_clip` with segments in seconds of the ORIGINAL video. It
   replaces the clip's current render, so confirm with the user first.
-- **Publish:** `publish_clip` only when the user explicitly asks, to the
-  platforms they name. TikTok lands as a draft in the TikTok app; Instagram and
-  YouTube publish directly. Use `scheduled_date` (ISO-8601) to schedule.
-
-## Minutes and limits
-
-Processing uses minutes from the user's SilentShorts account. Call `get_quota`
-before long videos. If a tool returns `quota_exceeded` or `no_plan`, tell the
-user and give them the `upgrade_url` it returns; never retry in a loop.
 
 ## What SilentShorts does not do
 

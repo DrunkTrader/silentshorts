@@ -204,7 +204,7 @@ Not exposed to MCP or the agent API.
   The first pass never uses `PROXY_URL`; a second pass may, only for YouTube,
   within `PAID_PROXY_DAILY_MB`, and only when `static_failure_warrants_paid`
   says another IP can fix the failure. Then the same content checks apply.
-  `POST /api/slot-uploads/import` (and API startup, self-host only) imports
+  `POST /api/slot-uploads/import` (and API startup) imports
   regular files directly in `SLOT_LIBRARY_IMPORT_DIR`, opened with
   `O_NOFOLLOW`; valid ones are moved in, invalid ones are left and reported by
   name.

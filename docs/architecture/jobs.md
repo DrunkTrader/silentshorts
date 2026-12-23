@@ -1,9 +1,9 @@
-# Job concurrency, failure handling and deploy handover
+# Job concurrency, failure handling and restarts
 
 ## Concurrency model
 
 Async job queue with semaphore-based concurrency control, sized by
-`MAX_CONCURRENT_JOBS` (default 5). Jobs auto-clean after 1 hour.
+`MAX_CONCURRENT_JOBS` (default 5). Jobs auto-clean after 24 hours.
 
 The real limit on a GPU host is VRAM, not CPU: each `silentshorts/pipeline/main.py` job holds Parakeet
 (onnxruntime CUDA), TransNetV2 (torch, ~2 GB at peak) and an NVENC session. When
@@ -17,7 +17,7 @@ Guards that keep the card from filling:
 
 - **Release the ASR model after transcribing.** `main.transcribe_video` calls
   `transcribe_backends.release_models()`; so do the in-process transcriptions in
-  the API (thumbnail studio, `/api/subtitle` on a dubbed clip), otherwise the
+  the API (`/api/subtitle` on a dubbed clip), otherwise the
   ASR singletons live in uvicorn for good. TransNetV2 `empty_cache()`s after each
   pass.
 - **Parakeet runs lean** (`transcribe_backends.parakeet_providers`,
@@ -27,11 +27,10 @@ Guards that keep the card from filling:
   rejected.
 - **Host-wide transcription slots** (`transcribe_backends.host_asr_slot`,
   `ASR_HOST_SLOTS`, default 2): flock files `output/.asr-gpu-N.lock`, shared by
-  every job process and by both containers of a deploy.
-- **Queue admission** (`app._wait_for_shared_gpu`): a job starts only when
-  running-here + running-on-the-draining-instance < `MAX_CONCURRENT_JOBS` and
+  every job process.
+- **Queue admission** (`app._wait_for_gpu`): a second job starts only when
   `nvidia-smi` reports at least `GPU_MIN_FREE_MB` (4500) free; an idle card
-  always starts, and the wait is bounded by the drain timeout.
+  always starts, and the wait is bounded.
 
 CPU savings that must not be undone (output verified identical by decoded-frame
 MD5 + audio):
@@ -50,13 +49,6 @@ Speed at equal quality:
 - **Silero VAD on one CPU thread** (`vad_load_kwargs`): on CUDA it ran one 32 ms
   chunk per launch.
 - **Blur at quarter size** (`ffmpeg_utils.blurred_backdrop`).
-- **Watermark as a served copy** (`main.mark_delivery`, see `watermark.md`):
-  after captions. It must not ride the reframe encode, which would make it
-  permanent. The `wm_` copy is one more output of the ffmpeg that burns the
-  captions (`add_hook_to_video(mark=)` with a hook, `burn_subtitles(mark=)`
-  without); only a clip with no captions gets its own `mark_delivery` pass.
-  Those multi-output passes can segfault on exit after every file is written
-  (`ffmpeg_utils.finished_before_crash` keeps the files then).
 - **hooked_ + subtitled_ from one ffmpeg** (`hooks.add_hook_to_video(also=)`):
   the editor still needs both files (re-caption walks back to hooked_, hook
   replace to the canonical), so nothing is skipped, only one decode.
@@ -70,12 +62,10 @@ Speed at equal quality:
   the clips are byte-identical. Unset or 0 = uncapped.
 - **Jobs run niced** (`JOB_NICE`, default 10, `app._lower_priority`): under CPU
   pressure the API and the editor endpoints, which run in the API process, go
-  first. Containers compete by their CPU weight, not by nice, so this only
-  orders work inside the instance.
+  first.
 - **NVENC encode slots** (`JOB_NVENC_SLOTS`, default 4, `app._job_encode_env`
   → `bin/ffmpeg`): at most that many job ffmpegs encode with NVENC at once,
-  host-wide (flock files `output/.nvenc-N.lock`, shared by both containers of
-  a deploy). A few encodes already keep the card's NVENC engines busy; with
+  host-wide (flock files `output/.nvenc-N.lock`). A few encodes already keep the card's NVENC engines busy; with
   5 jobs × `CLIP_WORKERS` uncapped, dozens of sessions split the same engines
   and starved any other encoder on the card without finishing jobs sooner.
   Exempt: the nvenc probe (`NVENC_SLOTS=0` in its env), pipe-fed encoders,
@@ -108,8 +98,7 @@ Speed at equal quality:
   `GPU_RENDER=0` turns it off. Punch-in only renders whole here: ffmpeg's crop
   ends the stream at the first size change a sendcmd makes.
 - **Hooked-only picture on demand** (`hooks.materialize`, `HOOK_LAZY`): the
-  job's hook + captions pass encodes only what is served (captioned, plus the
-  free plan's `wm_` copy). The hooked-only `hooked_<ts>_<clean>` is needed
+  job's hook + captions pass encodes only what is served (captioned). The hooked-only `hooked_<ts>_<clean>` is needed
   only when the editor re-captions or removes the captions, so the pass keeps
   a recipe (`.hookrecipe_<name>.json` + `.png`: overlay image, position,
   window) and `app._strip_burned_captions` encodes it the first time it is
@@ -148,107 +137,76 @@ parakeet text.
 - **Auto-retry**: a failed job whose error text is transient (CUDA/OOM, NVENC
   "Generic error in an external library", cublas, Gemini 5xx, "No clips could be
   rendered") is re-queued once after `AUTO_RETRY_DELAY_SECONDS` (30), keeping its
-  reservation and transcript checkpoint (`AUTO_RETRY_LIMIT`=1). Content failures
+  transcript checkpoint (`AUTO_RETRY_LIMIT`=1). Content failures
   (no audio, private video, no clips found, policy block) are final. Inside a
   job, `silentshorts/pipeline/main.py` retries each failed clip once, alone, after a pause, and renders
   clips best-score first.
-- **Shutdown is not failure**: when the drain timeout cancels a running job, the
-  child is killed and the manifest + reservation are kept, so the next instance
-  resumes it. A manifest next to a metadata file means "stopped mid-render" and
-  is resumed, not recovered as completed.
-- `/api/status` returns `queue: {position, ahead, eta_seconds}` while queued; the
-  dashboard shows it with a "paid plans skip the line" upsell (paid plans do
-  dispatch first: `PLAN_PRIORITY`).
+- **Shutdown is not failure**: when the server stops, running jobs are killed but
+  their manifest stays, so the next start resumes them.
+- `/api/status` returns `queue: {position, ahead, eta_seconds}` while queued.
 
 ## Cancelling a job (`POST /api/jobs/{id}/cancel`)
 
-A user cancel is final, unlike a drain-cancel (below), which keeps the manifest
-so the job resumes.
+A cancel is final: the resume manifest goes. Unknown job 404, a job already
+completed / failed / cancelled 409.
 
-- Owner checks as for the other job endpoints (`_assert_job_owner`); unknown
-  job 404, a job already completed / failed / cancelled 409.
 - Queued: the status becomes `cancelled`; `process_queue` skips it at dequeue
-  and again after it gets a slot (the slot is handed back). The reservation is
-  released and the webhook told right away, since no wrapper will run.
+  and again after it gets a slot (the slot is handed back). The webhook fires
+  right away, since no wrapper will run.
 - Running: `_kill_job_process` kills main.py and every process below it
   (`ps` tree walk on POSIX, `taskkill /T` on Windows). The child is not in its
-  own process group on purpose: Ctrl-C and the drain rely on that. `run_job`
+  own process group on purpose: Ctrl-C relies on that. `run_job`
   keeps `cancelled` whatever the exit code, so the auto-retry (which would read
   "exit code -9" as transient) never sees a failure; `run_job_wrapper` then
-  frees the slot, releases the reservation and notifies, as for any finished
-  job, even while the server is stopping.
+  frees the slot and notifies, as for any finished job.
 - Both paths delete `.resume.json` and write `.cancelled`, so a restart neither
   resumes the job nor recovers it as completed.
-- `GET /api/jobs/active` lists the caller's queued and processing jobs
-  (`job_id`, `status`, `position`, `stage`, `source`, `started_at`); in Cloud
-  only the caller's own.
+- `GET /api/jobs/active` lists the queued and processing jobs (`job_id`,
+  `status`, `position`, `stage`, `source`, `started_at`).
 
 The dashboard treats `cancelled` like a failure (stops polling, shows the
 log line); it has no Cancel button. The Telegram bot has one.
 
-## Deploys and running jobs (handover + drain)
+## Restarts
 
-Every push to `main` redeploys the API container as a rolling update: the NEW
-container starts before the old one stops and both share `output/`, so `silentshorts/api/app.py`
-coordinates them:
-
-- Each instance writes its id to `output/.instance` at startup. An instance that
-  sees another id there is the old one and **drains**: it finishes the jobs it is
-  running, starts none, and leaves queued manifests on disk.
-- A running job heartbeats its `.resume.json` every 10 s. The resume scan
-  (startup + every 30 s) re-enqueues only manifests nobody heartbeated for 60 s,
-  so no job runs twice and none is lost. Max 2 resume attempts.
-- SIGTERM drains too, up to `DRAIN_TIMEOUT_SECONDS` (840), then hands the signal
-  to uvicorn. **Keep it below the deployment platform's stop grace period.**
-  `--timeout-graceful-shutdown 15` (Dockerfile) caps the wait for in-flight
-  connections; uvicorn's default is unbounded and one open range download can
-  keep a drained container alive for the whole grace period.
-- `/health/ready` + the Dockerfile `HEALTHCHECK` keep the reverse proxy off a
-  dying container (it only routes to `healthy` containers). An instance answers
-  503 from the moment it gets SIGTERM, and a booting one gets no traffic until it
-  answers. Only SIGTERM flips it, not the marker drain (at that point the new
-  container is still booting). The platform health check replaces the
-  Dockerfile one with a curl/wget command, so **the image must ship `curl`** or
-  every deploy rolls back as unhealthy. The drain keeps serving for
-  `PROXY_DRAIN_SECONDS` (20) after the jobs are done so the proxy notices the 503
-  before the socket closes, and `HARD_EXIT_SECONDS` (30) after that the process
-  is ended outright (an executor thread hung in a network probe would otherwise
-  keep the interpreter alive). `/health` stays a plain liveness probe.
-- `/api/status` answers from disk for a job this instance never held, so a poll
-  landing on either container during the handover is fine.
-- `silentshorts/pipeline/main.py` leaves `.transcript_checkpoint.json` in the job dir so a re-run job
-  skips the paid transcription (download and Gemini repeat).
-
-Every deploy is a full build plus a handover, so batch small commits (tests,
-docs) with the next real change.
+- Each job writes `.resume.json` in its folder when it is submitted and removes it
+  at every terminal state. At startup `_resume_interrupted_jobs` queues every
+  manifest it finds. Max 2 attempts, so a video that crashes the worker cannot
+  loop. The environment is rebuilt from the server's own: the manifest holds no
+  API keys.
+- `_flag_stop_signals` sets `_stopping` before uvicorn handles SIGTERM/SIGINT.
+  systemd signals the job processes at the same moment, and without the flag they
+  would be recorded as failed and lose their manifest.
+- `silentshorts/pipeline/main.py` leaves `.transcript_checkpoint.json` in the job
+  dir, so a resumed job skips transcription (download and moment pick repeat).
 
 ## Range jobs in the job directory
 
 A range job leaves `<title>.piece_<n>.mp4` pieces in its directory (kept for
 recut, aged out by the source retention sweep like a kept source). While it runs
 there is also `<title>.audio.m4a` and `<title>.pieces.json` (which range each
-piece holds): a resumed or drain-cancelled job reuses a piece only when the file
+piece holds): a resumed job reuses a piece only when the file
 exists and the sidecar has the same range, so the download step is idempotent.
 Both are removed when the job finishes.
 
 ## Retention and kept clips (`.keep.json`)
 
 The cleanup task (every 5 min) deletes a job directory `JOB_RETENTION_SECONDS`
-after its last modification (self-host 24 h, Cloud 1 h), never a live job
+after its last modification (24 h), never a live job
 (`_job_is_active`), and the oldest directories while `OUTPUT_MAX_GB` is
 exceeded.
 
-Self-host only, a clip can be protected (`POST /api/jobs/{id}/clips/{index}/keep`
+A clip can be protected (`POST /api/jobs/{id}/clips/{index}/keep`
 with `{"until": "<ISO 8601 UTC>"}`, clamped to now + 61 days; `DELETE` drops
 it; 400 for a past time or an index outside `result.clips`, 404 for an unknown
-job and always in Cloud). The Telegram bot uses it for scheduled uploads. The
+job). The Telegram bot uses it for scheduled uploads. The
 entries live in the job's `.keep.json` (`{"<index>": "<until>"}`, never served:
 dot files are refused under `/videos`). Writing it leaves the directory's mtime
 alone, so it never restarts the retention clock.
 
 - An expired job with an active keep is **pruned**, not deleted: everything
   goes except the file each kept clip serves (the basename of its `video_url`
-  in `/api/status`), `*_metadata.json`, `.owner`, `.cancelled` and
+  in `/api/status`), `*_metadata.json`, `.cancelled` and
   `.keep.json`. Pruning keeps the directory's mtime and is idempotent. If a
   kept clip resolves to no file on disk, nothing is pruned (logged).
 - Once no entry is ahead (expired or deleted), the next sweep deletes the
@@ -256,7 +214,7 @@ alone, so it never restarts the retention clock.
 - The size cap prunes a kept job instead of deleting it and logs when it could
   not get under the cap without touching kept clips.
 - `/api/status` of a job with `.keep.json` reports a clip whose file is gone as
-  `{"gone": true, ...}` without `video_url` (so no `download_url`). Removed
+  `{"gone": true, ...}` without `video_url`. Removed
   clips stay in place rather than being dropped: callers such as the bot
   address clips by position, and a dropped clip would shift every index after
   it onto the wrong file.

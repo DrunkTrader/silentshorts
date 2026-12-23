@@ -137,7 +137,7 @@ windows per call there (local contexts are 4-8k; a truncated prompt scores garba
 silently). Self-host `/api/process` then accepts a request without
 `X-Gemini-Key` and `/api/config.localLlm` tells the dashboard not to demand one.
 Frame-based stages (`layout_picker`, `screencast_layout`, `get_visual_clips`)
-stay on Gemini. Never wired in cloud mode: `BILLING_ENABLED` ignores it.
+stay on Gemini.
 
 ## Range jobs: pieces instead of a source (`silentshorts/pipeline/source_ranges.py`, `silentshorts/pipeline/range_ingest.py`)
 

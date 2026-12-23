@@ -1,4 +1,4 @@
-# YouTube upload without n8n (self-host)
+# YouTube upload without n8n
 
 The Telegram intake bot uploads approved clips by posting them to a webhook
 (`N8N_UPLOAD_WEBHOOK_URL`, contract in [telegram-bot.md](telegram-bot.md)). The
@@ -88,8 +88,7 @@ for now, because the bot reads them.
 
 ## How the receiver behaves
 
-- Off (404) unless `N8N_WEBHOOK_SECRET` is set, and always off in the Cloud
-  edition (`BILLING_ENABLED`). A wrong or missing secret gets 401 (the secret
+- Off (404) unless `N8N_WEBHOOK_SECRET` is set. A wrong or missing secret gets 401 (the secret
   is compared in constant time). The endpoint has no other authentication:
   keep the API bound to loopback.
 - Fields as in the bot's contract. Refused with 400: privacy other than

@@ -2,28 +2,11 @@
 
 SilentShorts turns long videos into vertical 9:16 clips for YouTube Shorts, TikTok and Instagram Reels. It is open source under the MIT license, and you run it on your own machine with Docker. There is no watermark and no usage cap. You bring the hardware and your own API keys.
 
-It has three tools:
+It runs on your own machine for one user: no accounts, no billing, no hosted service.
+There is a dashboard, a Telegram bot, an [n8n workflow](docs/n8n.md) that takes videos
+from Google Drive and schedules the clips on YouTube, an MCP server and a REST API.
 
-- **Clip Generator.** Paste a link or upload a video. The AI picks the strongest moments, cuts them, reframes them to 9:16 and burns in captions.
-- **AI Shorts.** Describe a product or paste its URL. SilentShorts writes a script and makes a marketing video with an AI actor, voiceover, b-roll and captions.
-- **YouTube Studio.** Generates thumbnails, title ideas and descriptions with chapter timestamps, and publishes to YouTube.
-
-Watch the [video walkthrough](https://www.youtube.com/watch?v=xlyjD1qCaX0) to see it in use.
-
-## How it compares
-
-From the public pricing pages, checked October 2026:
-
-| | Free plan | Paid from | Open source |
-|---|---|---|---|
-| SilentShorts | Free, no watermark, no cap. You bring the machine and API keys. | Nothing to pay | Yes, MIT |
-| Opus Clip | 60 min a month, watermarked, export within 3 days | $15 a month (Starter, 150 min), billed per minute of source | No |
-| Klap | 1 trial video, no ongoing free plan | $14 a month billed yearly (100 clips), billed per clip | No |
-| Vizard | 60 min a month, 720p, watermarked | $14.50 a month billed yearly ($29 monthly), billed per minute uploaded | No |
-
-SilentShorts also has an MCP server and a REST API, so agents and scripts can use it without the dashboard.
-
-## Clip Generator
+## How it works
 
 1. **Ingest.** Upload a file, or give a URL that yt-dlp downloads.
 2. **Transcribe.** faster-whisper writes the transcript with a timestamp for each word.
@@ -38,43 +21,27 @@ SilentShorts also has an MCP server and a REST API, so agents and scripts can us
 
    Gemini picks the layout per video, or you force one in the dashboard.
 7. **Finish.** SilentShorts burns in captions and an optional hook line. Gemini can also generate FFmpeg effects for a clip.
-8. **Deliver.** Clips can be backed up to S3 and posted to social networks through Upload-Post.
+8. **Deliver.** Download the clips, or queue them for YouTube. They can be backed up to S3.
 
 Dubbing into more than 30 languages works with your own ElevenLabs key.
 
-## AI Shorts
+## Tweet Card
 
-1. **Research.** SilentShorts scrapes the URL and searches the web for context, or starts from your description.
-2. **Script.** Gemini writes scripts in hook, problem, solution, call-to-action order.
-3. **Actor.** Flux 2 Pro generates a portrait. You can also pick one from the shared avatar gallery or upload a photo.
-4. **Voice.** ElevenLabs reads the script in English or Spanish.
-5. **Talking head.** There are two cost modes:
-   - Low Cost, about $0.65 a video, uses Hailuo 2.3 Fast image-to-video and VEED Lipsync.
-   - Premium, about $2 a video, uses Kling Avatar v2.
-6. **B-roll.** Flux 2 Pro images with a slow pan and zoom.
-7. **Assemble.** FFmpeg joins the parts and adds captions and the hook line.
-8. **Publish.** Upload-Post posts the video to TikTok, Instagram and YouTube.
+A layout that frames the clip as a post: your avatar, name and handle on top, a
+headline, the video in the middle, and the like and repost counts below. Save your
+profile once under Settings and pick the layout for a job. It is drawn with Remotion
+and headless Chrome, so it needs `npm ci` in `remotion/` once (Node 20 or newer). If
+the card cannot be drawn, the clip falls back to the plain layout.
 
-Finished videos appear in a public gallery at `/gallery`, with one page per video at `/video/{id}`. The pages carry og:video tags and JSON-LD for link previews. They are marked `noindex`, so search engines follow their links but do not list them.
+## Publishing to YouTube
 
-## YouTube Studio
+Clips go through one publish queue with a daily cap and a schedule. You drive it from
+the dashboard, from Telegram, or let n8n fill it.
 
-- 10 title ideas, with a chat to refine them
-- Thumbnails generated from a face and a background you choose
-- Descriptions with chapter timestamps taken from the transcript
-- Publishing to YouTube through Upload-Post
-
-## Publishing
-
-Upload-Post posts a clip to TikTok, Instagram Reels and YouTube Shorts in one step. You can post now or schedule a date and time.
-
-To set it up:
-
-1. Register at [app.upload-post.com](https://app.upload-post.com/login).
-2. Create a profile under [Manage Users](https://app.upload-post.com/manage-users).
-3. Connect your TikTok, Instagram or YouTube accounts.
-4. Copy your key from [API Keys](https://app.upload-post.com/api-keys).
-5. Paste the key in the SilentShorts settings.
+- [n8n](docs/n8n.md): drop a video in a Google Drive folder and the clips go out on a schedule.
+- [Built-in YouTube receiver](docs/youtube-upload.md): the same uploads without n8n.
+- [Drive watcher](docs/drive-pipeline.md): Google Drive intake with rclone, without n8n.
+- [Telegram bot](docs/telegram-bot.md): send a link, get the clips, approve or schedule them.
 
 ## Quick start
 
@@ -89,22 +56,20 @@ docker compose up --build
 
 Open `http://localhost:5175` and enter your API keys under Settings.
 
-The API has no login in self-host mode. `docker-compose.yml` therefore publishes its ports on `127.0.0.1` only. To use SilentShorts from another machine, put a reverse proxy with authentication in front of it instead of opening the ports. Browser pages on other origins are refused unless you list them in `ALLOWED_ORIGINS` (see `.env.example`).
+The API has no login. `docker-compose.yml` therefore publishes its ports on `127.0.0.1` only. To use SilentShorts from another machine, put a reverse proxy with authentication in front of it instead of opening the ports. Browser pages on other origins are refused unless you list them in `ALLOWED_ORIGINS` (see `.env.example`).
 
 To run it without Docker on Linux (including aarch64) or Windows, see [docs/native-install.md](docs/native-install.md).
 
 ## API keys and costs
 
-Self-hosting is free. You pay only for the AI APIs you use.
+SilentShorts is free. You pay only for the AI APIs you use.
 
 | Service | Needed for | Cost |
 |---|---|---|
-| [Google Gemini](https://aistudio.google.com/app/apikey) | Picking moments, scripts, layouts, titles | Free tier. Paid use is under $0.01 for a 10-minute video. |
+| [Google Gemini](https://aistudio.google.com/app/apikey) | Picking moments, layouts, titles, AI effects | Free tier. Paid use is under $0.01 for a 10-minute video. |
 | Local LLM (Ollama, LM Studio, vLLM) | Picking moments instead of Gemini | Free, runs on your hardware |
-| [fal.ai](https://fal.ai) | AI Shorts actors, talking heads, b-roll | Pay per use, about $0.50 to $1.50 per AI Short |
 | [ElevenLabs](https://elevenlabs.io) | Voiceover and dubbing | Free tier, then pay per use |
-| [Upload-Post](https://upload-post.com) | Posting to social networks | Free tier, then pay per use |
-| AWS S3 | Optional backup of clips and the gallery | About $0.023 per GB |
+| AWS S3 | Optional backup of clips | About $0.023 per GB |
 
 ## Run without a Google key
 
@@ -198,7 +163,7 @@ The tools:
 
 - `process_video` takes a URL or an `upload_id`. Pass `captions: false` when the source already has subtitles, and `auto_hook: false` to skip the hook line.
 - `create_upload` gives the agent a slot for a local file. The agent uploads the bytes, then calls `process_video`.
-- `get_job_status`, `list_clips`, `get_quota`, `add_subtitles`, `recut_clip` and `publish_clip`.
+- `get_job_status`, `list_clips`, `add_subtitles` and `recut_clip`.
 
 ### REST API
 
@@ -234,7 +199,6 @@ export SILENTSHORTS_API_URL=http://localhost:8000
 
 silentshorts process "https://youtube.com/watch?v=..." --wait
 silentshorts clips <job_id>
-silentshorts publish <job_id> 0 --platforms tiktok,youtube
 ```
 
 ### Agent skill
@@ -252,12 +216,6 @@ hermes skills install DrunkTrader/silentshorts/skills/silentshorts
 openclaw skills install @DrunkTrader/silentshorts
 ```
 
-## Optional integrations
-
-- [Telegram intake bot](docs/telegram-bot.md). Send a link or a short video to your own bot and get the clips back in the chat.
-- [YouTube upload without n8n](docs/youtube-upload.md). A built-in receiver for the bot's upload webhook.
-- [Drive pipeline](docs/drive-pipeline.md). Drop a video into a Google Drive folder and get the clips back on Drive.
-
 ## Configuration
 
 Server settings go in `.env`. `.env.example` lists them all. The common ones:
@@ -267,7 +225,6 @@ Server settings go in `.env`. `.env.example` lists them all. The common ones:
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | AWS credentials for S3 backup |
 | `AWS_REGION` | AWS region, default `us-east-1` |
 | `AWS_S3_BUCKET` | Private bucket for clip backups |
-| `AWS_S3_PUBLIC_BUCKET` | Public bucket for the gallery and avatars |
 | `MAX_CONCURRENT_JOBS` | Jobs processed at once, default 5 |
 | `JOB_RETENTION_SECONDS` | How long finished jobs stay on disk, default 86400 (24 hours) |
 | `LLM_BASE_URL` | OpenAI-compatible server for the moment picker. When set, the Gemini key is optional. |
@@ -275,7 +232,7 @@ Server settings go in `.env`. `.env.example` lists them all. The common ones:
 | `LLM_API_KEY` | Bearer token for that server, if it checks one |
 | `LLM_SCORE_BATCH` | Transcript windows per scoring call, default 3 for a local model and 8 for Gemini |
 
-You enter the API keys in the dashboard: Gemini, fal.ai, ElevenLabs and Upload-Post. The browser keeps them in localStorage, obfuscated with a fixed salt but not encrypted, and sends them with each request. Anyone with access to the browser profile can read them.
+You enter the API keys in the dashboard: Gemini and ElevenLabs. The browser keeps them in localStorage, obfuscated with a fixed salt but not encrypted, and sends them with each request. Anyone with access to the browser profile can read them.
 
 ## Security and limits
 
@@ -283,7 +240,6 @@ You enter the API keys in the dashboard: Gemini, fal.ai, ElevenLabs and Upload-P
 - A queue limits how many jobs run at once (`MAX_CONCURRENT_JOBS`).
 - Finished jobs are deleted after `JOB_RETENTION_SECONDS`.
 - Uploads are limited to 2 GB.
-- Image uploads are checked for format and minimum size.
 
 ## Tech stack
 
@@ -291,9 +247,8 @@ You enter the API keys in the dashboard: Gemini, fal.ai, ElevenLabs and Upload-P
 |---|---|
 | Backend | Python 3.11, FastAPI, google-genai, faster-whisper, ultralytics (YOLOv8), MediaPipe, OpenCV, yt-dlp, FFmpeg, httpx |
 | Frontend | React 18, Vite 4, Tailwind CSS 3.4 |
-| AI services | Google Gemini, fal.ai (Flux, Hailuo, VEED, Kling), ElevenLabs |
+| AI services | Google Gemini or a local LLM, ElevenLabs |
 | Infrastructure | Docker Compose, AWS S3 |
-| Publishing | Upload-Post (TikTok, Instagram, YouTube) |
 
 ## Contributing
 
@@ -301,4 +256,4 @@ Pull requests are welcome. [CLAUDE.md](CLAUDE.md) explains the layout of the cod
 
 ## License
 
-The core application is under the MIT license, see [LICENSE](LICENSE). The `silentshorts/cloud/` directory is not part of the self-hosted app and has a separate license, see [NOTICE](NOTICE).
+MIT, see [LICENSE](LICENSE). SilentShorts is a fork of [OpenShorts](https://github.com/mutonby/openshorts), see [NOTICE](NOTICE).
