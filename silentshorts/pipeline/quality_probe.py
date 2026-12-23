@@ -41,7 +41,7 @@ def main() -> int:
     args = parser.parse_args()
 
     result = {"max_height": 0, "mode": None, "cookies_invalid": False, "duration": 0}
-    # Same gates as the metering probe and the download (app.py also checks
+    # Same gates as the download (app.py also checks
     # before spawning this): a URL on a private / tailnet address, or a
     # YouTube page that is not one video, never reaches yt-dlp. The empty
     # result is the fail-open "unknown", so the caller carries on and the
@@ -83,7 +83,7 @@ def main() -> int:
             'retries': 2,
             'cachedir': False,
             # A watch?v=X&list=... link is the one video; without this
-            # yt-dlp walks the whole list (see cloud/metering.py).
+            # yt-dlp walks the whole list.
             'noplaylist': True,
         }
         # yt-dlp's default player clients (tv_downgraded/web_safari with

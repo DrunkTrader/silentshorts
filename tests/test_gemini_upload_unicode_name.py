@@ -72,13 +72,13 @@ def test_an_unknown_extension_still_gets_a_mime_type(tmp_path):
 
 
 def test_every_whole_file_upload_goes_through_the_helper():
-    """The three stages that send Gemini the file itself, not frames."""
+    """The stages that send Gemini the file itself, not frames."""
     import pathlib
     import re
     root = pathlib.Path(__file__).resolve().parent.parent
     offenders = []
     for name in ("silentshorts/pipeline/main.py", "silentshorts/render/editor.py",
-                 "silentshorts/layouts/screencast_layout.py", "silentshorts/render/thumbnail.py"):
+                 "silentshorts/layouts/screencast_layout.py"):
         src = (root / name).read_text()
         if re.search(r"\.files\.upload\(", src):
             offenders.append(name)

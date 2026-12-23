@@ -1,4 +1,4 @@
-"""app.lifespan starts the intake bot only for self-host with a token."""
+"""app.lifespan starts the intake bot only with a token."""
 import asyncio
 import sys
 
@@ -15,13 +15,12 @@ def _forget_telegram_bot(monkeypatch):
     monkeypatch.delattr(silentshorts.integrations, "telegram_bot", raising=False)
 
 
-def _run_lifespan(monkeypatch, tmp_path, billing, token):
+def _run_lifespan(monkeypatch, tmp_path, token):
     out = tmp_path / "output"
     out.mkdir()
     monkeypatch.setattr(app_module, "OUTPUT_DIR", str(out))
-    monkeypatch.setattr(app_module, "BILLING_ENABLED", billing)
     monkeypatch.setattr(app_module, "jobs", {})
-    monkeypatch.setattr(app_module, "job_queue", asyncio.PriorityQueue())
+    monkeypatch.setattr(app_module, "job_queue", asyncio.Queue())
     if token:
         monkeypatch.setenv("TELEGRAM_INTAKE_TOKEN", "t")
     calls = []
@@ -31,7 +30,7 @@ def _run_lifespan(monkeypatch, tmp_path, billing, token):
             await asyncio.sleep(0)
         await asyncio.sleep(0)
 
-    if token and not billing:
+    if token:
         from silentshorts.integrations import telegram_bot
 
         async def rec(is_active=None, env=None):
@@ -41,28 +40,12 @@ def _run_lifespan(monkeypatch, tmp_path, billing, token):
     return calls
 
 
-def test_starts_task_when_token_set_and_billing_off(monkeypatch, tmp_path):
-    calls = _run_lifespan(monkeypatch, tmp_path, False, True)
+def test_starts_task_when_token_set(monkeypatch, tmp_path):
+    calls = _run_lifespan(monkeypatch, tmp_path, True)
     assert len(calls) == 1 and calls[0]() is True
 
 
 def test_nothing_imported_without_token(monkeypatch, tmp_path):
     _forget_telegram_bot(monkeypatch)
-    _run_lifespan(monkeypatch, tmp_path, False, False)
-    assert "silentshorts.integrations.telegram_bot" not in sys.modules
-
-
-def test_billing_on_starts_nothing(monkeypatch, tmp_path):
-    from types import SimpleNamespace as NS
-    _forget_telegram_bot(monkeypatch)
-
-    async def noop(*a, **k):
-        return None
-    stub = NS(setup_async=noop, account=NS(register_local_purge=lambda f: None),
-              videos=NS(register_local_unmark=lambda f: None),
-              autopilot=NS(start=lambda *a, **k: None),
-              lifecycle=NS(start=lambda *a, **k: None))
-    monkeypatch.setattr(app_module, "cloud", stub)
-    monkeypatch.setattr(app_module, "_alerts", NS(proxy_watch_loop=noop), raising=False)
-    _run_lifespan(monkeypatch, tmp_path, True, True)
+    _run_lifespan(monkeypatch, tmp_path, False)
     assert "silentshorts.integrations.telegram_bot" not in sys.modules

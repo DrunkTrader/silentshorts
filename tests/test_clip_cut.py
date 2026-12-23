@@ -180,18 +180,3 @@ def test_a_failed_render_leaves_the_job_as_it_was(job, monkeypatch):
     assert _post({"job_id": JOB_ID, "start": 12.0, "end": 30.0}).status_code == 500
     assert len(json.loads((job / "t_metadata.json").read_text())["shorts"]) == 1
     assert len(app_module.jobs[JOB_ID]["result"]["clips"]) == 1
-
-
-def test_cloud_owner_check_hides_another_users_job(job, renders, monkeypatch):
-    class U:
-        id, plan = 2, "pro"
-
-    async def stranger(request):
-        return U()
-    monkeypatch.setattr(app_module, "BILLING_ENABLED", True)
-    monkeypatch.setattr(app_module, "_user_from_request", stranger)
-    monkeypatch.setattr(app_module, "managed_keys", SimpleNamespace(has_active_entitlement=lambda u: True))
-    app_module.jobs[JOB_ID]["user_id"] = 1
-    r = _post({"job_id": JOB_ID, "start": 12.0, "end": 30.0})
-    assert r.status_code == 404 and renders == []
-    assert len(json.loads((job / "t_metadata.json").read_text())["shorts"]) == 1

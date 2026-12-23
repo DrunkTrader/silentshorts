@@ -36,20 +36,15 @@ from starlette.requests import Request  # noqa: E402
 from silentshorts.api import app as app_module  # noqa: E402
 from silentshorts.api import mcp_server  # noqa: E402
 
-# BYOK credentials reach the tools the same way an HTTP client would send them:
-# as forwarded headers (mcp_server._FORWARD_HEADERS), not as a second code path.
+# The key reaches the tools the same way an HTTP client would send it: as a
+# forwarded header (mcp_server._FORWARD_HEADERS), not as a second code path.
 _ENV_HEADERS = {
-    "authorization": lambda: (
-        f"Bearer {os.environ['SILENTSHORTS_API_KEY']}"
-        if os.environ.get("SILENTSHORTS_API_KEY") else None
-    ),
     "x-gemini-key": lambda: os.environ.get("GEMINI_API_KEY"),
-    "x-upload-post-key": lambda: os.environ.get("UPLOAD_POST_API_KEY"),
 }
 
 
 def _request() -> Request:
-    """A synthetic ASGI request carrying the app and the auth headers.
+    """A synthetic ASGI request carrying the app and the key header.
 
     ``mcp_server.call_tool`` only reads ``.app`` and ``.headers`` off it."""
     headers = []

@@ -19,20 +19,6 @@ from silentshorts.api import app as core
 router = APIRouter()
 
 
-async def _slot_library_dirs(request):
-    """(video_dir, thumb_dir, thumb_url_prefix) of the caller's library.
-    Videos sit under uploads/ (never served); thumbnails under the authorised
-    /thumbnails root with an ``.owner`` marker, so _authorize_media applies."""
-    await core.require_managed_entitlement(request)
-    owner = await core._owner_id(request)
-    if core.BILLING_ENABLED and owner is None:
-        raise HTTPException(status_code=401, detail="Sign in to use the clip library")
-    video_dir, thumb_dir, prefix = core._slot_dirs_for(owner)
-    if owner is not None:
-        core._write_owner_marker(thumb_dir, owner)
-    return video_dir, thumb_dir, prefix
-
-
 def _slot_item_view(item, thumb_prefix):
     return {"id": item["id"], "name": item.get("name"),
             "duration": item.get("duration"), "width": item.get("width"),
@@ -53,7 +39,7 @@ def _slot_url_fetch(url, work_dir, allow_paid, route):
 
 async def _slot_download_url(url, work_dir):
     """(path, title) of a link fetched server-side for the library. Free routes
-    first; the per-GB proxy only for YouTube, within budget, and only when the
+    first; the per-GB proxy only for YouTube, and only when the
     free failure is one another IP can fix (static_failure_warrants_paid)."""
     if core.DISABLE_YOUTUBE_URL:
         raise HTTPException(status_code=403, detail="URL ingest is disabled on this deployment. Upload a file instead.")
@@ -68,10 +54,9 @@ async def _slot_download_url(url, work_dir):
         except NotASingleVideo:
             raise
         except Exception as e:
-            from silentshorts.cloud.metering import static_failure_warrants_paid
+            from silentshorts.pipeline.yt_clients import static_failure_warrants_paid
             if not (os.environ.get("PROXY_URL", "").strip() and is_youtube_url(url)
-                    and static_failure_warrants_paid(e)
-                    and not await core._paid_proxy_budget_exceeded()):
+                    and static_failure_warrants_paid(e)):
                 raise
             route.clear()
             return await loop.run_in_executor(None, _slot_url_fetch, url, work_dir, True, route)
@@ -82,13 +67,6 @@ async def _slot_download_url(url, work_dir):
     except Exception as e:
         print(f"Slot link download failed: {str(e)[:200]}")
         raise HTTPException(status_code=400, detail="Could not download that link.")
-    finally:
-        if core.BILLING_ENABLED and route:
-            try:
-                from silentshorts.cloud import proxy_ledger as _pl
-                await _pl.record_download(f"slot_{uuid.uuid4().hex}", route, url)
-            except Exception as e:
-                print(f"⚠️ Could not record slot download route: {e}")
 
 
 @router.post("/api/slot-uploads")
@@ -97,7 +75,7 @@ async def slot_upload(request: Request, file: Optional[UploadFile] = File(None),
     """Add a video to the caller's library: a ``file``, or a ``url`` the
     server downloads (its first SLOT_UPLOAD_MAX_SECONDS). ``name`` overrides
     the shown name."""
-    video_dir, thumb_dir, prefix = await _slot_library_dirs(request)
+    video_dir, thumb_dir, prefix = core._slot_dirs()
     url = (url or "").strip() or None
     if (file is None) == (url is None):
         raise HTTPException(status_code=400, detail="Send either a file or a url.")
@@ -140,23 +118,20 @@ async def slot_upload(request: Request, file: Optional[UploadFile] = File(None),
 
 @router.post("/api/slot-uploads/import")
 async def slot_uploads_import(request: Request):
-    """Import SLOT_LIBRARY_IMPORT_DIR into the caller's library. Self-host
-    only: the folder is the operator's, never shared across cloud accounts."""
-    video_dir, thumb_dir, _prefix = await _slot_library_dirs(request)
-    if core.BILLING_ENABLED:
-        raise HTTPException(status_code=404, detail="Not found")
+    """Import SLOT_LIBRARY_IMPORT_DIR into the library."""
+    video_dir, thumb_dir, _prefix = core._slot_dirs()
     return await core._slot_import_folder(video_dir, thumb_dir)
 
 
 @router.get("/api/slot-uploads")
 async def slot_uploads_list(request: Request):
-    video_dir, _thumb_dir, prefix = await _slot_library_dirs(request)
+    video_dir, _thumb_dir, prefix = core._slot_dirs()
     return {"items": [_slot_item_view(i, prefix) for i in core.slot_library.list_items(video_dir)]}
 
 
 @router.delete("/api/slot-uploads/{upload_id}")
 async def slot_upload_delete(upload_id: str, request: Request):
-    video_dir, thumb_dir, _prefix = await _slot_library_dirs(request)
+    video_dir, thumb_dir, _prefix = core._slot_dirs()
     if not core.slot_split.UPLOAD_ID_RE.match(upload_id):
         raise HTTPException(status_code=404, detail="Not found")
     async with core._slot_library_lock:
@@ -177,17 +152,14 @@ async def split_clip(req: SlotSplitRequest, request: Request):
     """Re-render a clip as a top/bottom stack whose halves are the clip itself
     or an uploaded video. Separate from /api/clip/reframe (per-scene framing)
     and /api/clip/rerender (the cut); same guards and the same per-job lock."""
-    await core.require_managed_entitlement(request)
-    await core._ensure_job_files(req.job_id, request)
     if req.job_id not in core.jobs:
         raise HTTPException(status_code=404, detail="Job not found")
     job = core.jobs[req.job_id]
-    await core._assert_job_owner(request, job)
     try:
         spec = core.slot_split.parse_slots(req.slots)
     except core.slot_split.SlotError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    video_dir, _t, _p = await _slot_library_dirs(request)
+    video_dir, _t, _p = core._slot_dirs()
     uploads = {}
     for upload_id in core.slot_split.upload_ids(spec):
         item = core.slot_library.get(video_dir, upload_id)
@@ -223,10 +195,6 @@ async def _split_locked(req, request, job, spec, uploads):
         raise HTTPException(
             status_code=409,
             detail="The source video is no longer on the server, so this clip can no longer be split.")
-
-    reservation_id = await core.reserve_managed_action(
-        request, core._cloud_config.EDITOR_ACTION_MINUTES if core.BILLING_ENABLED else 0,
-        req.job_id, "split")
     v_transcript = (core.recut.virtual_transcript(data.get('transcript') or {}, segments)
                     if req.reapply_captions else None)
     base_name = os.path.basename(json_files[0]).replace('_metadata.json', '')
@@ -249,7 +217,6 @@ async def _split_locked(req, request, job, spec, uploads):
     try:
         loop = asyncio.get_event_loop()
         served_name, _clean = await loop.run_in_executor(None, run)
-        served_name = await core._deliver(request, req.job_id, served_name)
         new_video_url = f"/videos/{req.job_id}/{served_name}"
         new_recipe = {"v": 1, "segments": segments,
                       "canonical_range": canonical_range, "split_slots": spec}
@@ -264,15 +231,10 @@ async def _split_locked(req, request, job, spec, uploads):
         mem_clips = (job.get('result') or {}).get('clips') or []
         if req.clip_index < len(mem_clips):
             mem_clips[req.clip_index].update(updates)
-        core._archive_clip_edit_bg(req.job_id, req.clip_index, served_name)
-        if reservation_id:
-            await core._metering.commit_reservation(reservation_id)
         return {"success": True, "new_video_url": new_video_url,
                 "recipe": new_recipe,
                 "start": min(s['start'] for s in segments),
                 "end": max(s['end'] for s in segments)}
     except Exception as e:
-        if reservation_id:
-            await core._metering.release_reservation(reservation_id)
         print(f"Slot split error: {e}")
         raise HTTPException(status_code=500, detail=str(e))

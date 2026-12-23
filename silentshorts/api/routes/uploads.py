@@ -16,9 +16,8 @@ from silentshorts.api import app as core
 router = APIRouter()
 
 
-# Self-host has no per-user cap, so this bounds the unused slots (and the disk
-# they can fill) for the whole server.
-MAX_PENDING_UPLOADS_SELF_HOST = int(os.environ.get("MAX_PENDING_UPLOADS_SELF_HOST", "20"))
+# Bounds the unused slots, and the disk they can fill.
+MAX_PENDING_UPLOADS = int(os.environ.get("MAX_PENDING_UPLOADS", "20"))
 
 
 def _upload_url_base(request):
@@ -28,33 +27,21 @@ def _upload_url_base(request):
 @router.post("/api/uploads")
 async def create_upload(request: Request):
     """Reserve an upload slot. Body (JSON, optional): {"filename": "..."}."""
-    user_id = await core._owner_id(request)
-    if core.BILLING_ENABLED and user_id is None:
-        raise HTTPException(status_code=401, detail="Sign in or use an API key to upload")
     try:
         body = await request.json()
     except Exception:
         body = {}
     filename = os.path.basename(str((body or {}).get("filename") or "video.mp4")) or "video.mp4"
-    # Each slot can hold MAX_FILE_SIZE_MB on disk until it expires. Cloud caps
-    # it per user; self-host has no users, so one cap for the whole server.
+    # Each slot can hold MAX_FILE_SIZE_MB on disk until it expires.
     now = time.time()
-    if core.BILLING_ENABLED:
-        open_slots = sum(1 for sl in core.pending_uploads.values()
-                         if sl.get("user_id") == user_id
-                         and now - sl["created"] <= core.UPLOAD_TTL_SECONDS)
-        cap = core._cloud_config.MAX_PENDING_UPLOADS_PER_USER
-    else:
-        open_slots = sum(1 for sl in core.pending_uploads.values()
-                         if now - sl["created"] <= core.UPLOAD_TTL_SECONDS)
-        cap = MAX_PENDING_UPLOADS_SELF_HOST
-    if open_slots >= cap:
+    open_slots = sum(1 for sl in core.pending_uploads.values()
+                     if now - sl["created"] <= core.UPLOAD_TTL_SECONDS)
+    if open_slots >= MAX_PENDING_UPLOADS:
         raise HTTPException(status_code=429, detail=(
-            f"{'You have' if core.BILLING_ENABLED else 'There are'} {open_slots} unused upload "
-            f"slots open (the most is {cap}). Process or DELETE one, or wait for it to expire."))
+            f"There are {open_slots} unused upload "
+            f"slots open (the most is {MAX_PENDING_UPLOADS}). Process or DELETE one, or wait for it to expire."))
     upload_id = str(uuid.uuid4())
     core.pending_uploads[upload_id] = {
-        "user_id": user_id,
         "filename": filename,
         "path": os.path.join(core.UPLOAD_DIR, f"pending_{upload_id}_{filename}"),
         "created": time.time(),
@@ -130,9 +117,9 @@ async def put_upload(upload_id: str, request: Request):
 
 @router.delete("/api/uploads/{upload_id}")
 async def delete_upload(upload_id: str, request: Request):
-    """Drop a slot and its file before it expires (owner only in cloud mode)."""
+    """Drop a slot and its file before it expires."""
     slot = core.pending_uploads.get(upload_id)
-    if not slot or (core.BILLING_ENABLED and slot.get("user_id") != await core._owner_id(request)):
+    if not slot:
         raise HTTPException(status_code=404, detail="Unknown or expired upload_id")
     core.pending_uploads.pop(upload_id, None)
     try:

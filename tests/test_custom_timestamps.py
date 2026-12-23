@@ -17,8 +17,7 @@ def dirs(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "OUTPUT_DIR", str(out_root))
     monkeypatch.setattr(app_module, "UPLOAD_DIR", str(up_root))
     monkeypatch.setattr(app_module, "jobs", {})
-    monkeypatch.setattr(app_module, "job_queue", asyncio.PriorityQueue())
-    monkeypatch.setattr(app_module, "BILLING_ENABLED", False)
+    monkeypatch.setattr(app_module, "job_queue", asyncio.Queue())
 
     async def _probe(url):
         return {"max_height": 1080, "duration": 45 * 60}
@@ -128,37 +127,6 @@ def test_ranges_past_the_end_of_the_probed_source_are_a_400():
     assert e.value.status_code == 400 and "only 25 s" in e.value.detail
 
 
-def test_a_billed_job_reserves_only_the_covered_stretch(dirs, monkeypatch):
-    seen = {}
-    partial = {"processed_minutes": 2, "total_minutes": 45, "start_seconds": 100.0,
-               "end_seconds": 240.0, "chosen": True}
-
-    async def _reserve(request, url, input_path, job_id, max_minutes=None, source_range=None,
-                       clip_ranges=None):
-        seen["clip_ranges"], seen["source_range"] = clip_ranges, source_range
-        return 7, 1, "res-1", "starter", partial
-    monkeypatch.setattr(app_module, "reserve_process_minutes", _reserve)
-    resp = _post({"clip_ranges": [[100, 130], [200, 240]]})
-    assert resp.status_code == 200, resp.text
-    assert seen == {"clip_ranges": [[100.0, 130.0], [200.0, 240.0]], "source_range": None}
-    env = app_module.jobs[resp.json()["job_id"]]["env"]
-    assert env["SOURCE_START_SECONDS"] == "100.000" and env["MAX_SOURCE_MINUTES"] == "2.3333"
-    assert "SOURCE_CAP_MINUTES" not in env
-
-
-def test_billing_probe_turns_an_out_of_range_clip_into_a_400(monkeypatch):
-    from silentshorts.cloud import config as cloud_config
-    monkeypatch.setattr(app_module, "_cloud_config", cloud_config)
-    monkeypatch.setattr(app_module, "_metering", _FakeMetering())
-    monkeypatch.setattr(app_module, "_cached_probe", lambda owner, url: 2.0)
-    request = type("R", (), {"state": type("S", (), {})(), "client": None})()
-    user = type("U", (), {"id": 1, "plan": "starter"})()
-    with pytest.raises(app_module.HTTPException) as e:
-        asyncio.run(app_module._reserve_after_job_limit(
-            request, user, "https://youtu.be/x", None, "j", None, None, 1, [[100, 130]]))
-    assert e.value.status_code == 400 and "only 120 s" in e.value.detail
-
-
 class _FakeMetering:
     async def get_balance(self, user_id):
         return {"remaining": 100, "plan": "starter"}
@@ -228,6 +196,6 @@ def test_exact_ranges_turn_off_the_audio_first_download():
     main = pytest.importorskip("silentshorts.pipeline.main")
     args = type("A", (), {"url": "https://www.youtube.com/watch?v=abc", "skip_analysis": False,
                           "transcript": None, "clip_ranges": "[[5, 12]]"})()
-    assert main.use_range_download(args, {}, False) is False
+    assert main.use_range_download(args, {}) is False
     args.clip_ranges = None
-    assert main.use_range_download(args, {}, False) is True
+    assert main.use_range_download(args, {}) is True

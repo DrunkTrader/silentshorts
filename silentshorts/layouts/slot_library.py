@@ -1,9 +1,8 @@
-"""Per-owner library of uploaded clips used as slot-split halves.
+"""Library of uploaded clips used as slot-split halves.
 
 Files live in ``<video_dir>/<id>.<ext>`` (never served), thumbnails in
-``<thumb_dir>/<id>.jpg`` (served by the authorised /thumbnails mount), and a
-JSON index in the video dir. No database table: account erasure removes both
-directories (app._purge_local_jobs_for_user).
+``<thumb_dir>/<id>.jpg`` (served by the /thumbnails mount), and a
+JSON index in the video dir.
 """
 import os
 import re
@@ -15,19 +14,6 @@ from silentshorts.pipeline.jsonfile import write_json_atomic
 
 ALLOWED_EXTENSIONS = (".mp4", ".mov", ".webm", ".mkv")
 INDEX = "index.json"
-_OWNER_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
-
-
-def owner_key(user_id):
-    """Directory-safe owner name: the user's id, or ``local`` for self-host."""
-    if user_id is None:
-        return "local"
-    key = str(user_id)
-    if not _OWNER_RE.match(key):
-        raise ValueError("unsafe owner id")
-    return key
-
-
 def sniff_container(path):
     """True when the first bytes are an MP4/MOV (``ftyp``) or Matroska/WebM
     (EBML) header: a cheap check before ffprobe, so a text file named .mp4

@@ -30,29 +30,16 @@ async def edit_clip(
     req: EditRequest,
     request: Request,
 ):
-    # Cloud (paid) mode disables BYOK: ignore any body api_key so it can't skip
-    # the entitlement gate or metering (mirrors resolve_gemini ignoring the
-    # header). Self-host keeps BYOK — the body key wins there.
-    body_key = None if core.BILLING_ENABLED else req.api_key
-    final_api_key = body_key or await core.resolve_gemini(request)
+    final_api_key = req.api_key or await core.resolve_gemini(request)
 
     if not final_api_key:
         raise core.gemini_missing_error()
-
-    await core._ensure_job_files(req.job_id, request)
     if req.job_id not in core.jobs:
         raise HTTPException(status_code=404, detail="Job not found")
 
     job = core.jobs[req.job_id]
-    await core._assert_job_owner(request, job)
     if 'result' not in job or 'clips' not in job['result']:
         raise HTTPException(status_code=400, detail="Job result not available")
-
-    # Meter the managed Gemini call so it can't be looped for free. Skip only for
-    # genuine BYOK (self-host body key) — in cloud, body_key is always None.
-    edit_minutes = await core._ai_edit_minutes(request, req.job_id) if core.BILLING_ENABLED else 0
-    reservation_id = None if body_key else await core.reserve_managed_action(
-        request, edit_minutes, req.job_id, "edit")
 
     try:
         # Resolve Input Path: Prefer explict input_filename from frontend (chaining edits)
@@ -160,8 +147,6 @@ async def edit_clip(
                 None, core._reapply_captions, req.job_id, req.clip_index, output_path)
             if recap:
                 edited_filename = os.path.basename(recap)
-
-        edited_filename = await core._deliver(request, req.job_id, edited_filename)
         new_video_url = f"/videos/{req.job_id}/{edited_filename}"
 
         # Persist the new current file like /api/subtitle does: in-memory job
@@ -180,11 +165,6 @@ async def edit_clip(
                     core.write_json_atomic(meta_files[0], meta, indent=4)
         except Exception as e:
             print(f"⚠️ Failed to update metadata.json: {e}")
-
-        core._archive_clip_edit_bg(req.job_id, req.clip_index, edited_filename)
-
-        if reservation_id:
-            await core._metering.commit_reservation(reservation_id)
         return {
             "success": True,
             "new_video_url": new_video_url,
@@ -192,8 +172,6 @@ async def edit_clip(
         }
 
     except Exception as e:
-        if reservation_id:
-            await core._metering.release_reservation(reservation_id)
         print(f"❌ Edit Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -201,11 +179,8 @@ async def edit_clip(
 @router.get("/api/clip/{job_id}/{clip_index}/transcript", dependencies=[Depends(core.valid_job_id)])
 async def get_clip_transcript(job_id: str, clip_index: int, request: Request):
     """Return word-level captions for a specific clip, formatted for Remotion."""
-    await core._ensure_job_files(job_id, request)
     if job_id not in core.jobs:
         raise HTTPException(status_code=404, detail="Job not found")
-
-    await core._assert_job_owner(request, core.jobs[job_id])
     output_dir = os.path.join(core.OUTPUT_DIR, job_id)
     json_files = glob.glob(os.path.join(output_dir, "*_metadata.json"))
 
@@ -260,11 +235,9 @@ async def get_clip_edl(job_id: str, clip_index: int, request: Request):
     """The clip's editable recipe: which source segments it was cut from, the
     word timeline around them, and whether the source is still available for
     cuts outside the original range."""
-    await core._ensure_job_files(job_id, request)
     if job_id not in core.jobs:
         raise HTTPException(status_code=404, detail="Job not found")
     job = core.jobs[job_id]
-    await core._assert_job_owner(request, job)
 
     output_dir = os.path.join(core.OUTPUT_DIR, job_id)
     json_files = glob.glob(os.path.join(output_dir, "*_metadata.json"))
@@ -315,12 +288,11 @@ async def get_clip_edl(job_id: str, clip_index: int, request: Request):
         "canonical_range": canonical_range,
         "duration": total,
         "current_file": current_file,
-        "has_captions": bool(re.match(r'^subtitled_\d+_',
-                                      core.watermarked.clean_name(current_file))),
+        "has_captions": bool(re.match(r'^subtitled_\d+_', current_file)),
         "words": words_out,
         "source": {
             "available": bool(source_path),
-            "url": (core._signed_source_url(job_id, *(core._segments_span(segments + [canonical_range])
+            "url": (core._source_url(job_id, *(core._segments_span(segments + [canonical_range])
                                                   if core._is_range_job(job_id) else ()))
                     if source_path else None),
             "offset": source_offset,
@@ -332,7 +304,6 @@ async def get_clip_edl(job_id: str, clip_index: int, request: Request):
             "min_segment_seconds": core.recut.MIN_SEGMENT_SECONDS,
             "max_total_seconds": core.recut.MAX_TOTAL_SECONDS,
         },
-        "rerender_minutes": core._cloud_config.EDITOR_ACTION_MINUTES if core.BILLING_ENABLED else 0,
     }
 
 
@@ -364,12 +335,9 @@ async def rerender_clip(req: RerenderRequest, request: Request):
       re-reframe with the same engine the pipeline used. 409 when the source
       already aged out.
     """
-    await core.require_managed_entitlement(request)
-    await core._ensure_job_files(req.job_id, request)
     if req.job_id not in core.jobs:
         raise HTTPException(status_code=404, detail="Job not found")
     job = core.jobs[req.job_id]
-    await core._assert_job_owner(request, job)
 
     # Serialize rerenders per job: concurrent saves (easy for an MCP agent to
     # produce) would otherwise race on the shared metadata.json
@@ -460,9 +428,6 @@ async def _rerender_locked(req: RerenderRequest, request: Request, job, new_clip
                     "must stay within the original clip range."))
 
     total = core.recut.total_duration(segments)
-    rerender_minutes = core._cloud_config.EDITOR_ACTION_MINUTES if core.BILLING_ENABLED else 0
-    reservation_id = await core.reserve_managed_action(
-        request, rerender_minutes, req.job_id, "rerender")
 
     v_transcript = (core.recut.virtual_transcript(transcript, segments)
                     if req.reapply_captions else None)
@@ -491,7 +456,6 @@ async def _rerender_locked(req: RerenderRequest, request: Request, job, new_clip
     try:
         loop = asyncio.get_event_loop()
         served_name, _clean_recut_name = await loop.run_in_executor(None, run_recut)
-        served_name = await core._deliver(request, req.job_id, served_name)
 
         new_video_url = f"/videos/{req.job_id}/{served_name}"
         new_recipe = {"v": 1, "segments": segments,
@@ -529,10 +493,6 @@ async def _rerender_locked(req: RerenderRequest, request: Request, job, new_clip
             job['result']['clips'] = mem_clips + [dict(clip)]
         elif req.clip_index < len(mem_clips):
             mem_clips[req.clip_index].update(updates)
-
-        core._archive_clip_edit_bg(req.job_id, req.clip_index, served_name)
-        if reservation_id:
-            await core._metering.commit_reservation(reservation_id)
         return {
             "success": True,
             "clip_index": req.clip_index,
@@ -545,8 +505,6 @@ async def _rerender_locked(req: RerenderRequest, request: Request, job, new_clip
             "render_path": "fast" if fast else "source",
         }
     except Exception as e:
-        if reservation_id:
-            await core._metering.release_reservation(reservation_id)
         print(f"❌ Rerender Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -564,15 +522,12 @@ class CutRequest(BaseModel):
 @router.post("/api/clip/cut")
 async def cut_new_clip(req: CutRequest, request: Request):
     """Pick it yourself: a NEW clip of the range the user chose, appended to the
-    job. Rendered by the rerender source path (same guards, lock, watermark
-    and metering); 409 when that part of the source was not kept."""
+    job. Rendered by the rerender source path (same guards and lock);
+    409 when that part of the source was not kept."""
     core._require_job_id(req.job_id)
-    await core.require_managed_entitlement(request)
-    await core._ensure_job_files(req.job_id, request)
     if req.job_id not in core.jobs:
         raise HTTPException(status_code=404, detail="Job not found")
     job = core.jobs[req.job_id]
-    await core._assert_job_owner(request, job)
     if job.get('status') != 'completed':
         # main.py rewrites metadata.json until it exits; an appended clip would be lost.
         raise HTTPException(status_code=409, detail="The job is not finished yet.")

@@ -221,7 +221,6 @@ def spooled(monkeypatch):
 @pytest.fixture
 def api(monkeypatch, token, spooled):
     monkeypatch.setenv("N8N_WEBHOOK_SECRET", SECRET)
-    monkeypatch.setenv("BILLING_ENABLED", "0")
     google = Google()
     monkeypatch.setattr(yu, "client_factory", google.client)
     app = FastAPI()
@@ -298,12 +297,6 @@ def test_disabled_without_secret(api, monkeypatch):
     monkeypatch.delenv("N8N_WEBHOOK_SECRET")
     assert post(api).status_code == 404
     assert post(api, secret="").status_code == 404
-    assert api.google.calls == []
-
-
-def test_disabled_under_billing(api, monkeypatch):
-    monkeypatch.setenv("BILLING_ENABLED", "1")
-    assert post(api).status_code == 404
     assert api.google.calls == []
 
 

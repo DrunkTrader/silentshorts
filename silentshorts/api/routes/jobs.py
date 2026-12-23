@@ -21,12 +21,11 @@ CANCEL_MESSAGE = "Cancelled by the user."
 
 @router.post("/api/jobs/{job_id}/cancel", dependencies=[Depends(core.valid_job_id)])
 async def cancel_job(job_id: str, request: Request):
-    """Cancel a queued or running job. Unlike a drain, it is final: the resume
-    manifest goes, the reservation is released, and it is never resumed."""
+    """Cancel a queued or running job. It is final: the resume
+    manifest goes, so a restart does not run it again."""
     job = core.jobs.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    await core._assert_job_owner(request, job)
     status = job.get('status')
     if status not in ('queued', 'processing'):
         raise HTTPException(status_code=409, detail=f"This job is already {status}: nothing to cancel.")
@@ -37,12 +36,10 @@ async def cancel_job(job_id: str, request: Request):
     with suppress(OSError):
         open(os.path.join(core.OUTPUT_DIR, job_id, core._CANCELLED_FILE), "w").close()
     if status == 'queued':
-        # The worker skips it on dequeue; nothing else will settle it.
-        await core._settle_reservation(job_id, job)
         await core._notify_job_webhook(job_id)
     else:
-        # run_job sees the exit and keeps 'cancelled'; its wrapper settles the
-        # reservation and frees the slot as for any finished job.
+        # run_job sees the exit and keeps 'cancelled'; its wrapper
+        # frees the slot as for any finished job.
         process = core._job_processes.get(job_id)
         if process is not None and process.poll() is None:
             await asyncio.get_event_loop().run_in_executor(None, core._kill_job_process, process)
@@ -54,15 +51,11 @@ class KeepRequest(BaseModel):
 
 
 async def _keep_target(job_id, index, request):
-    """Job dir and current keeps for a keep call; 404/400 like the spec says.
-    Self-host only: Cloud has its own retention and the R2 archive."""
-    if core.BILLING_ENABLED:
-        raise HTTPException(status_code=404, detail="Not found")
+    """Job dir and current keeps for a keep call; 404/400 otherwise."""
     job = core.jobs.get(job_id) or core._job_view_from_disk(job_id)
     job_path = os.path.join(core.OUTPUT_DIR, job_id)
     if job is None or not os.path.isdir(job_path):
         raise HTTPException(status_code=404, detail="Job not found")
-    await core._assert_job_owner(request, job)
     if not 0 <= index < len(core._job_clips_view(job_id)):
         raise HTTPException(status_code=400, detail="No clip with that index in this job.")
     return job_path, core._read_keeps(job_path)
@@ -109,17 +102,12 @@ def _job_source_label(job):
 
 @router.get("/api/jobs/active")
 async def active_jobs(request: Request):
-    """The caller's queued and processing jobs (self-host: all of them)."""
-    owner = await core._owner_id(request)
-    if core.BILLING_ENABLED and owner is None:
-        raise HTTPException(status_code=401, detail="Sign in to list your jobs")
+    """The queued and processing jobs."""
     out = []
     for job_id, job in list(core.jobs.items()):
         if job.get('status') not in ('queued', 'processing'):
             continue
-        if core.BILLING_ENABLED and str(job.get('user_id')) != str(owner):
-            continue
-        logs = core._visible_logs_timed(job.get('logs') or [])[0]
+        logs = core._logs_timed(job.get('logs') or [])[0]
         out.append({"job_id": job_id, "status": job['status'],
                     "position": (core.queue_snapshot(job_id) or {}).get('position'),
                     "stage": str(logs[-1])[:200] if logs else None,

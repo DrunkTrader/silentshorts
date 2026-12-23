@@ -661,26 +661,14 @@ UUID = "0f6c1b2a-3d4e-4f50-8a9b-0c1d2e3f4a5b"
 def api(rig, monkeypatch):
     app_module = pytest.importorskip("silentshorts.api.app")
     from fastapi.testclient import TestClient
-    monkeypatch.setattr(app_module, "BILLING_ENABLED", False)
     monkeypatch.setitem(app_module.jobs, UUID, {
         "status": "completed", "logs": [], "result": {"clips": [
             {**CLIP, "video_url": f"/videos/{UUID}/a.mp4"}, {**CLIP, "video_url": f"/videos/{UUID}/b.mp4"}]}})
-    monkeypatch.setattr(app_module, "_assert_job_owner", _async_none)
     return TestClient(app_module.app, raise_server_exceptions=False), app_module
 
 
 async def _async_none(*a, **k):
     return None
-
-
-def test_endpoints_are_404_under_billing(api, monkeypatch):
-    client, app_module = api
-    monkeypatch.setattr(app_module, "BILLING_ENABLED", True)
-    assert client.get("/api/publish-queue").status_code == 404
-    assert client.put("/api/publish-queue/settings", json={"default_privacy": "public"}).status_code == 404
-    assert client.post("/api/publish-queue/enqueue", json={}).status_code == 404
-    assert client.post("/api/publish-queue/drive-status", json={"state": "idle"}).status_code == 404
-    assert client.patch(f"/api/publish-queue/{key()}", json={}).status_code == 404
 
 
 def test_endpoints_are_503_when_the_bot_is_off(api, rig):

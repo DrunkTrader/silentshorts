@@ -42,8 +42,7 @@ def _list_shorts(url: str, limit: int) -> list:
 
     statics = [p.strip() for p in os.environ.get("STATIC_PROXY_URLS", "").split(",") if p.strip()]
     random.shuffle(statics)
-    # Direct, then statics. Never the paid per-GB proxy for a prompt hint, and the
-    # pipeline child may not import cloud/ (server secrets).
+    # Direct, then statics. Never the paid per-GB proxy for a prompt hint.
     routes = ([None] if os.environ.get("DIRECT_FIRST", "").strip() == "1" or not statics else []) + statics
     err = None
     for proxy in routes:

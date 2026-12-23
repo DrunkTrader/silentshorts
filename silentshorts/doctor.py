@@ -224,7 +224,6 @@ CHECKS = [
     ("disk", check_disk),
     ("gemini key", check_gemini),
     ("twitch keys", lambda: _keys("TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET", what="Twitch viewer-clip scoring")),
-    ("upload-post key", lambda: _keys("UPLOAD_POST_API_KEY", what="social posting")),
     ("elevenlabs key", lambda: _per_request("X-ElevenLabs-Key")),
     ("fal key", lambda: _per_request("X-Fal-Key")),
     ("youtube oauth", check_youtube_oauth),

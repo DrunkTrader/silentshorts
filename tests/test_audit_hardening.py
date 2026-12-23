@@ -18,7 +18,6 @@ import httpx
 import pytest
 
 app_module = pytest.importorskip("silentshorts.api.app")
-render_proxy_routes = pytest.importorskip("silentshorts.api.routes.render_proxy")
 
 
 def _client_call(method, path, **kw):
@@ -43,7 +42,7 @@ def dirs(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "OUTPUT_DIR", str(out_root))
     monkeypatch.setattr(app_module, "UPLOAD_DIR", str(up_root))
     monkeypatch.setattr(app_module, "jobs", {})
-    monkeypatch.setattr(app_module, "job_queue", asyncio.PriorityQueue())
+    monkeypatch.setattr(app_module, "job_queue", asyncio.Queue())
     return out_root
 
 
@@ -56,24 +55,10 @@ def calls(monkeypatch):
         order.append("probe")
         return order_probe_result[0]
 
-    async def _reserve(request, url, input_path, job_id, max_minutes=None, **_kw):
-        order.append("reserve")
-        request.state.reserved_minutes = 12
-        return 7, 1, "res-1", "starter", None
-
-    released = []
-
-    class _FakeMetering:
-        @staticmethod
-        async def release_reservation(rid):
-            released.append(rid)
-
     order_probe_result = [{"max_height": 1080, "duration": 600}]
     monkeypatch.setattr(app_module, "_probe_youtube_quality", _probe)
-    monkeypatch.setattr(app_module, "reserve_process_minutes", _reserve)
-    monkeypatch.setattr(app_module, "_metering", _FakeMetering)
     monkeypatch.setattr(app_module, "_validate_source_url", _allow_url)
-    return {"order": order, "released": released, "probe_result": order_probe_result}
+    return {"order": order, "probe_result": order_probe_result}
 
 
 async def _allow_url(url):
@@ -117,57 +102,20 @@ def test_youtube_search_page_is_refused_before_any_probe(dirs, monkeypatch):
     assert probed == []
 
 
-def test_quality_probe_runs_after_metering(dirs, calls):
-    resp = _post_process({"url": "https://www.youtube.com/watch?v=ok", "acknowledged": True})
-    assert resp.status_code == 200, resp.text
-    assert calls["order"] == ["reserve", "probe"]
-    assert calls["released"] == []
-
-
-def test_low_quality_confirmation_releases_the_reservation(dirs, calls):
+def test_low_quality_confirmation_leaves_nothing_behind(dirs, calls):
     calls["probe_result"][0] = {"max_height": 360, "duration": 600}
     resp = _post_process({"url": "https://www.youtube.com/watch?v=lowq", "acknowledged": True})
     assert resp.status_code == 200
     assert resp.json()["needs_confirmation"] is True
-    assert calls["released"] == ["res-1"]
     assert os.listdir(dirs) == []          # no orphan job dir
     assert app_module.jobs == {}
 
 
-def test_short_source_rejection_releases_the_reservation(dirs, calls):
+def test_short_source_rejection_leaves_nothing_behind(dirs, calls):
     calls["probe_result"][0] = {"max_height": 1080, "duration": 20}
     resp = _post_process({"url": "https://www.youtube.com/watch?v=short", "acknowledged": True})
     assert resp.status_code == 400
-    assert calls["released"] == ["res-1"]
     assert os.listdir(dirs) == []
-
-
-def test_metered_url_job_is_capped_at_the_reserved_minutes(dirs, calls):
-    resp = _post_process({"url": "https://www.youtube.com/watch?v=ok", "acknowledged": True})
-    job_id = resp.json()["job_id"]
-    job = app_module.jobs[job_id]
-    assert job["env"]["SOURCE_CAP_MINUTES"] == "12"
-    assert "MAX_SOURCE_MINUTES" not in job["env"]
-    manifest = json.load(open(os.path.join(dirs, job_id, app_module._RESUME_FILE)))
-    assert manifest["source_cap_minutes"] == 12
-
-
-def test_resumed_job_keeps_its_safety_cap(dirs, monkeypatch):
-    monkeypatch.setattr(app_module, "INSTANCE_ID", "me")
-    monkeypatch.setattr(app_module, "_draining", False)
-    monkeypatch.setattr(app_module, "_running_jobs", set())
-    for name, cap in (("capped", 12), ("plain", None)):
-        d = dirs / name
-        d.mkdir()
-        (d / app_module._RESUME_FILE).write_text(json.dumps({
-            "cmd": ["python", "main.py"], "priority": 2, "user_id": None,
-            "reservation_id": f"res-{name}", "watermark": False, "attempts": 0,
-            "source_cap_minutes": cap,
-        }))
-    monkeypatch.setenv("SOURCE_CAP_MINUTES", "3")  # a stale value must not leak in
-    app_module._resume_interrupted_jobs()
-    assert app_module.jobs["capped"]["env"]["SOURCE_CAP_MINUTES"] == "12"
-    assert "SOURCE_CAP_MINUTES" not in app_module.jobs["plain"]["env"]
 
 
 # --------------------------------------------------------------------------- #
@@ -189,137 +137,13 @@ def test_child_env_drops_server_secrets(monkeypatch):
         assert env[name] == "keep"
 
 
-def test_pipeline_code_reads_none_of_the_dropped_secrets():
-    """If main.py (or anything it imports) ever needs one of these, the
-    denylist would silently break jobs: fail here instead."""
-    import ast
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-    def source(mod):
-        """The file of a repo module (``a.b`` -> a/b.py or a/b/__init__.py)."""
-        base = os.path.join(root, *mod.split("."))
-        for path in (base + ".py", os.path.join(base, "__init__.py")):
-            if os.path.isfile(path):
-                return path
-        return None
-
-    seen, stack = set(), ["silentshorts.pipeline.main", "silentshorts.pipeline.quality_probe"]
-    while stack:
-        mod = stack.pop()
-        if mod in seen:
-            continue
-        seen.add(mod)
-        src = open(source(mod), encoding="utf-8").read()
-        for name in app_module.CHILD_ENV_DENYLIST:
-            assert f'"{name}"' not in src and f"'{name}'" not in src, (mod, name)
-        for node in ast.walk(ast.parse(src)):
-            names = []
-            if isinstance(node, ast.Import):
-                names = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                # `from pkg import mod` imports pkg.mod; `from mod import x`, mod.
-                names = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
-            for n in names:
-                assert n.split(".")[0] != "cloud" and not n.startswith("silentshorts.cloud"), \
-                    f"{mod} imports cloud/, which reads server secrets"
-                if source(n):
-                    stack.append(n)
-
-
 def test_job_env_has_no_server_secrets(dirs, calls, monkeypatch):
-    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_live_x")
-    monkeypatch.setenv("JWT_SECRET", "jwt")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws")
+    monkeypatch.setenv("TELEGRAM_INTAKE_TOKEN", "bot")
     resp = _post_process({"url": "https://www.youtube.com/watch?v=ok", "acknowledged": True})
     env = app_module.jobs[resp.json()["job_id"]]["env"]
-    assert "STRIPE_SECRET_KEY" not in env and "JWT_SECRET" not in env
+    assert "AWS_SECRET_ACCESS_KEY" not in env and "TELEGRAM_INTAKE_TOKEN" not in env
     assert env["GEMINI_API_KEY"] == "test-key"
-
-
-# --------------------------------------------------------------------------- #
-# Owner checks (cloud mode)
-# --------------------------------------------------------------------------- #
-class _User:
-    def __init__(self, uid):
-        self.id = uid
-        self.plan = "starter"
-
-
-@pytest.fixture()
-def cloud_as(monkeypatch):
-    who = {"user": None}
-
-    async def _from_request(request):
-        return who["user"]
-    monkeypatch.setattr(app_module, "BILLING_ENABLED", True)
-    monkeypatch.setattr(app_module, "_user_from_request", _from_request)
-    return who
-
-
-def test_publish_status_is_owner_only(cloud_as, monkeypatch):
-    monkeypatch.setattr(app_module, "publish_jobs", {
-        "p1": {"status": "done", "result": {"ok": 1}, "error": None, "user_id": "owner"}})
-    cloud_as["user"] = _User("stranger")
-    assert _client_call("get", "/api/thumbnail/publish/status/p1").status_code == 404
-    cloud_as["user"] = None
-    assert _client_call("get", "/api/thumbnail/publish/status/p1").status_code == 404
-    cloud_as["user"] = _User("owner")
-    resp = _client_call("get", "/api/thumbnail/publish/status/p1")
-    assert resp.status_code == 200
-    assert resp.json() == {"status": "done", "result": {"ok": 1}, "error": None}
-
-
-def test_render_status_is_owner_only(cloud_as, monkeypatch):
-    monkeypatch.setattr(render_proxy_routes, "_render_owners", {"r-1": "owner"})
-    cloud_as["user"] = _User("stranger")
-    assert _client_call("get", "/api/render/r-1").status_code == 404
-    # An id this instance never issued is not proxied at all.
-    cloud_as["user"] = _User("owner")
-    assert _client_call("get", "/api/render/unknown-id").status_code == 404
-
-
-def test_thumbnail_generate_refuses_someone_elses_session(cloud_as, monkeypatch):
-    async def _gemini(request):
-        return "k"
-    monkeypatch.setattr(app_module, "resolve_gemini", _gemini)
-    monkeypatch.setattr(app_module, "thumbnail_sessions", {"s-1": {"user_id": "owner"}})
-    cloud_as["user"] = _User("stranger")
-    resp = _client_call("post", "/api/thumbnail/generate",
-                        data={"session_id": "s-1", "title": "t"})
-    assert resp.status_code == 404
-
-
-# --------------------------------------------------------------------------- #
-# /video/{id} escaping
-# --------------------------------------------------------------------------- #
-def test_video_page_escapes_everything(monkeypatch):
-    evil = '"><script>alert(1)</script>'
-    meta = {
-        "video_id": "v1", "title": "t", "caption": "c",
-        "video_url": "https://cdn.example.com/v.mp4" + evil,
-        "actor_url": "javascript:alert(1)",
-        "product_url": "javascript:alert(2)", "product_name": "p",
-        "hashtags": ["#ok", evil], "language": 'en"><script>',
-        "duration": 30, "cost_estimate": {"total": 1.0},
-    }
-    monkeypatch.setattr(app_module, "list_video_gallery", lambda n: [meta])
-    resp = _client_call("get", "/video/v1")
-    assert resp.status_code == 200
-    body = resp.text
-    assert "<script>alert(1)</script>" not in body
-    assert "javascript:" not in body
-    assert '<html lang="en">' in body
-
-
-@pytest.mark.parametrize("path", ["/gallery", "/video/v1"])
-def test_ugc_pages_are_noindex(monkeypatch, path):
-    meta = {"video_id": "v1", "title": "t", "caption": "c", "duration": 30,
-            "cost_estimate": {"total": 1.0}}
-    monkeypatch.setattr(app_module, "list_video_gallery", lambda n: [meta])
-    resp = _client_call("get", path)
-    assert resp.status_code == 200
-    assert resp.headers["x-robots-tag"] == "noindex, follow"
-    assert '<meta name="robots" content="noindex,follow">' in resp.text
-    assert "index, follow" not in resp.text
 
 
 # --------------------------------------------------------------------------- #
@@ -357,38 +181,3 @@ class TestSafetyCap:
         main, path = source
         main.cap_source_duration(path, 2.2, safety=True)   # 132 s + 30 s tolerance
         assert self._seconds(path) >= 149
-
-
-def test_render_requests_are_bounded_and_scoped(monkeypatch):
-    """The render service trusts its caller: it writes under OUTPUT_DIR/<jobId>
-    and loads videoUrl in a headless browser."""
-    import uuid as _uuid
-    from fastapi import HTTPException as _HTTPException
-    from silentshorts.api import app as _app
-    from silentshorts.api.routes import render_proxy as render_proxy_routes
-
-    jid = str(_uuid.uuid4())
-    ok = {"jobId": jid, "clipIndex": 0, "props": {
-        "videoUrl": f"/videos/{jid}/clip.mp4", "durationInFrames": 900,
-        "fps": 30, "width": 1080, "height": 1920}}
-
-    async def _owner_ok(request, record):
-        return None
-    monkeypatch.setattr(_app, "BILLING_ENABLED", True)
-    monkeypatch.setattr(_app, "_assert_job_owner", _owner_ok)
-    monkeypatch.setitem(_app.jobs, jid, {"user_id": "u1"})
-    import asyncio as _asyncio
-    _asyncio.run(render_proxy_routes._check_render_body(None, ok))
-
-    def bad(**over):
-        body = {**ok, "props": {**ok["props"]}}
-        for k, v in over.items():
-            (body if k == "jobId" else body["props"])[k] = v
-        with pytest.raises(_HTTPException):
-            _asyncio.run(render_proxy_routes._check_render_body(None, body))
-
-    bad(jobId="../../etc")
-    bad(videoUrl="http://169.254.169.254/latest/meta-data")
-    bad(videoUrl=f"/videos/{_uuid.uuid4()}/clip.mp4")
-    bad(durationInFrames=10**9)
-    bad(width=100000)

@@ -16,8 +16,6 @@ from silentshorts.integrations import publish_queue as _pq
 
 
 def _queue_guard() -> None:
-    if core.BILLING_ENABLED:
-        raise HTTPException(status_code=404, detail="Not found")
     if not _pq.running():
         raise HTTPException(status_code=503, detail="bot not running")
 

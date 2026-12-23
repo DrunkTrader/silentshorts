@@ -64,17 +64,9 @@ async def get_clip_scenes(job_id: str, clip_index: int, request: Request):
     is to show what the automatic crop threw away, which the 9:16 file no
     longer contains.
     """
-    # Entitlement too, not just ownership: listing scenes cuts the clip from
-    # source, runs scene detection and encodes a preview — real compute.
-    await core.require_managed_entitlement(request)
-    await core._ensure_job_files(job_id, request)
     if job_id not in core.jobs:
         raise HTTPException(status_code=404, detail="Job not found")
     job = core.jobs[job_id]
-    await core._assert_job_owner(request, job)
-    # An hourly editor budget of its own: each call cuts the clip from
-    # source, runs scene detection and encodes a preview.
-    core._check_editor_rate(await core._owner_id(request), bucket="scenes")
 
     output_dir = os.path.join(core.OUTPUT_DIR, job_id)
     json_files = glob.glob(os.path.join(output_dir, "*_metadata.json"))
@@ -228,12 +220,9 @@ async def reframe_clip(req: ReframeRequest, request: Request):
     framing rode along with a trim save, changing the trim would silently move
     every override onto the wrong shot.
     """
-    await core.require_managed_entitlement(request)
-    await core._ensure_job_files(req.job_id, request)
     if req.job_id not in core.jobs:
         raise HTTPException(status_code=404, detail="Job not found")
     job = core.jobs[req.job_id]
-    await core._assert_job_owner(request, job)
 
     def _fraction(v):
         return min(1.0, max(0.0, float(v)))
@@ -300,9 +289,6 @@ async def _reframe_locked(req: ReframeRequest, request: Request, job, overrides)
     # A reframe re-renders the full cut from source — same work as a source-path
     # rerender, so it meters the same.
     total = core.recut.total_duration(segments)
-    rerender_minutes = core._cloud_config.EDITOR_ACTION_MINUTES if core.BILLING_ENABLED else 0
-    reservation_id = await core.reserve_managed_action(
-        request, rerender_minutes, req.job_id, "reframe")
 
     # Every default clip ships with burned captions; re-rendering without them
     # would silently hand back a caption-less file.
@@ -335,7 +321,6 @@ async def _reframe_locked(req: ReframeRequest, request: Request, job, overrides)
     try:
         loop = asyncio.get_event_loop()
         served_name, _clean = await loop.run_in_executor(None, run)
-        served_name = await core._deliver(request, req.job_id, served_name)
 
         new_video_url = f"/videos/{req.job_id}/{served_name}"
         new_recipe = {"v": 1, "segments": segments,
@@ -354,10 +339,6 @@ async def _reframe_locked(req: ReframeRequest, request: Request, job, overrides)
         mem_clips = (job.get('result') or {}).get('clips') or []
         if req.clip_index < len(mem_clips):
             mem_clips[req.clip_index].update(updates)
-
-        core._archive_clip_edit_bg(req.job_id, req.clip_index, served_name)
-        if reservation_id:
-            await core._metering.commit_reservation(reservation_id)
         # The cut is untouched, but the response mirrors /rerender's shape
         # so the dashboard can reuse one handler without clearing the
         # clip's timing fields.
@@ -370,7 +351,5 @@ async def _reframe_locked(req: ReframeRequest, request: Request, job, overrides)
             "framed_scenes": sorted(overrides),
         }
     except Exception as e:
-        if reservation_id:
-            await core._metering.release_reservation(reservation_id)
         print(f"Reframe Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))

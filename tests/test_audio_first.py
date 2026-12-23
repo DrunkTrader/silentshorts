@@ -14,20 +14,19 @@ def _args(**kw):
     return argparse.Namespace(**base)
 
 
-@pytest.mark.parametrize("args,env,billing,expected", [
-    (_args(), {}, False, True),
-    (_args(), {"RANGE_DOWNLOAD": "1"}, False, True),
-    (_args(), {}, True, False),
-    (_args(), {"RANGE_DOWNLOAD": "0"}, False, False),
-    (_args(skip_analysis=True), {}, False, False),
-    (_args(transcript="t.json"), {}, False, False),
-    (_args(), {"MAX_SOURCE_MINUTES": "10"}, False, False),
-    (_args(), {"SOURCE_CAP_MINUTES": "60"}, False, False),
-    (_args(url=None, input="a.mp4"), {}, False, False),
-    (_args(url="https://cdn.example.com/video.mp4"), {}, False, False),
+@pytest.mark.parametrize("args,env,expected", [
+    (_args(), {}, True),
+    (_args(), {"RANGE_DOWNLOAD": "1"}, True),
+    (_args(), {"RANGE_DOWNLOAD": "0"}, False),
+    (_args(skip_analysis=True), {}, False),
+    (_args(transcript="t.json"), {}, False),
+    (_args(), {"MAX_SOURCE_MINUTES": "10"}, False),
+    (_args(), {"SOURCE_CAP_MINUTES": "60"}, False),
+    (_args(url=None, input="a.mp4"), {}, False),
+    (_args(url="https://cdn.example.com/video.mp4"), {}, False),
 ])
-def test_range_mode_gate(main, args, env, billing, expected):
-    assert main.use_range_download(args, env, billing) is expected
+def test_range_mode_gate(main, args, env, expected):
+    assert main.use_range_download(args, env) is expected
 
 
 @pytest.fixture

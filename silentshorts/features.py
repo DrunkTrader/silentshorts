@@ -9,8 +9,7 @@ Switch features with the environment:
   ENABLED_FEATURES=live_obs                    turns on features that default off
   FEATURE_<NAME>=0|1                           one feature, wins over the lists
 
-Pre-existing switches (DISABLE_YOUTUBE_URL, AUTOPILOT_DISABLED,
-LIFECYCLE_EMAILS_DISABLED) keep working and are folded in below.
+The older DISABLE_YOUTUBE_URL switch keeps working and is folded in below.
 
 Call sites use ``run(name, fn, *args, default=...)`` so a feature that is off or
 raises logs one line and yields ``default``; they never need their own try/except.
@@ -35,15 +34,10 @@ OPTIONAL = {
     "youtube_upload":   (True,  None),
     "dubbing":          (True,  None),
     "s3_backup":        (True,  None),
-    "social_post":      (True,  None),
     "hook_overlay":     (True,  None),
-    "thumbnails":       (True,  None),
     "telegram":         (True,  None),
-    "autopilot":        (True,  "AUTOPILOT_DISABLED"),
-    "lifecycle_emails": (True,  "LIFECYCLE_EMAILS_DISABLED"),
     "youtube_url":      (True,  "DISABLE_YOUTUBE_URL"),
     "live_obs":         (False, None),   # live OBS replay-buffer watcher
-    "byok_web":         (False, None),   # per-request user keys in Cloud mode
 }
 
 _TRUE = ("1", "true", "yes", "on")

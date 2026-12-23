@@ -128,16 +128,16 @@ def test_process_rejects_a_bad_per_job_config_before_doing_any_work(store, monke
 
 
 def test_job_env_carries_profile_avatar_dir_and_the_validated_job_config(store):
-    env = asyncio.run(app_module._tweet_card_job_env(None, None, {"profile": {"name": "Job"}}))
+    env = app_module._tweet_card_job_env({"profile": {"name": "Job"}})
     assert json.loads(env[cfg.ENV_JOB]) == {"profile": {"name": "Job"}}
     assert env[cfg.ENV_PROFILE_FILE].endswith("tweet_card_profile.json")
     assert env[cfg.ENV_AVATAR_DIR].endswith("tweet_local")
-    assert asyncio.run(app_module._tweet_card_job_env(None, None, None))[cfg.ENV_JOB] == ""
+    assert app_module._tweet_card_job_env(None)[cfg.ENV_JOB] == ""
 
 
 def test_saved_profile_reaches_a_job_and_the_job_config_wins(store):
     call("PUT", "/api/tweet-card/profile", json={"profile": {"name": "Saved", "handle": "@saved"}})
-    env = asyncio.run(app_module._tweet_card_job_env(None, None, {"profile": {"name": "Job"}}))
+    env = app_module._tweet_card_job_env({"profile": {"name": "Job"}})
     loaded = cfg.load(env)
     assert (loaded.profile.name, loaded.profile.handle) == ("Job", "@saved")
 
@@ -178,43 +178,6 @@ def test_only_one_still_renders_at_a_time(monkeypatch):
             tweet_card.render_card_png({}, "/dev/null", wait=False)
     finally:
         tweet_card._still_lock.release()
-
-
-def test_endpoints_keep_the_entitlement_gate_in_cloud_mode(store, monkeypatch):
-    from fastapi import HTTPException
-
-    async def deny(request):
-        raise HTTPException(status_code=402, detail="needs a plan")
-
-    monkeypatch.setattr(app_module, "require_managed_entitlement", deny)
-    for method, path in (("POST", "/api/tweet-card/preview"), ("PUT", "/api/tweet-card/profile"),
-                         ("GET", "/api/tweet-card/profile")):
-        assert call(method, path, json={}).status_code == 402
-    assert upload(image_bytes()).status_code == 402
-
-
-def test_cloud_callers_need_an_account_and_get_their_own_folders(store, monkeypatch):
-    async def entitled(request):
-        return None
-
-    owner = {"id": None}
-
-    async def whose(request):
-        return owner["id"]
-
-    monkeypatch.setattr(app_module, "BILLING_ENABLED", True)
-    monkeypatch.setattr(app_module, "require_managed_entitlement", entitled)
-    monkeypatch.setattr(app_module, "_owner_id", whose)
-    assert upload(image_bytes()).status_code == 401
-    owner["id"] = "user-1"
-    body = upload(image_bytes()).json()
-    assert body["url"].startswith("/thumbnails/tweet_user-1/")
-    assert (store / "thumbs" / "tweet_user-1" / ".owner").read_text() == "user-1"
-    call("PUT", "/api/tweet-card/profile", json={"profile": {"name": "One"}})
-    owner["id"] = "user-2"
-    assert call("GET", "/api/tweet-card/profile").json()["config"] == {}
-    bad = call("PUT", "/api/tweet-card/profile", json={"profile": {"avatar": body["id"]}})
-    assert bad.status_code == 400
 
 
 def test_profile_view_carries_the_avatar_url_after_reload(store):

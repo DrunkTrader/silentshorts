@@ -21,58 +21,6 @@ from silentshorts.api import app as core
 router = APIRouter()
 
 
-class EstimateRequest(BaseModel):
-    url: Optional[str] = None
-    seconds: Optional[float] = None  # a local file: the browser read its duration
-
-
-@router.post("/api/process/estimate")
-async def process_estimate(req: EstimateRequest, request: Request):
-    """Cost line for the dashboard: what this source would cost before it runs.
-
-    Probes a URL's duration the same way /api/process does (and caches it so
-    the submit does not probe twice), or takes the duration of a local file the
-    browser already read. Never on the per-GB proxy: a link only that proxy
-    can read gets no estimate (``outcome`` None) and is probed again on submit
-    with every route. Reserves nothing.
-    """
-    if not core.BILLING_ENABLED:
-        return {"billing": False}
-    user = await core._user_from_request(request)
-    if not core.managed_keys.has_active_entitlement(user):
-        return {"billing": True, "outcome": None}
-    url = (req.url or "").strip()
-    if url:
-        minutes = core._cached_probe(user.id, url)
-        if minutes is None:
-            # Its own hourly window: pasting a few links must not use up the
-            # probes the submit itself needs.
-            core._check_probe_rate(f"estimate:{user.id}")
-            loop = asyncio.get_event_loop()
-            try:
-                minutes = await loop.run_in_executor(
-                    None, functools.partial(core._metering.probe_url_minutes, url, allow_paid=False))
-            except Exception as e:
-                from silentshorts.pipeline.yt_clients import NotASingleVideo
-                if isinstance(e, NotASingleVideo):
-                    return {"billing": True, "outcome": None, "error": str(e)}
-                return {"billing": True, "outcome": None}
-            core._store_probe(user.id, url, minutes)
-    elif req.seconds and req.seconds > 0:
-        minutes = float(req.seconds) / 60.0
-    else:
-        raise HTTPException(status_code=400, detail="Send a url or the file's seconds.")
-    balance = await core._metering.get_balance(user.id)
-    processed_before = True
-    if balance.get("plan") == "free":
-        processed_before = await core._metering.has_processed_before(user.id)
-        if not processed_before:
-            ip_hash = core._metering.ip_fingerprint(request.client.host if request.client else "")
-            processed_before = await core._metering.ip_had_first_video(ip_hash)
-    return {"billing": True, **core.estimate_outcome(
-        balance.get("plan"), minutes, balance["remaining"], processed_before)}
-
-
 @router.post("/api/process")
 async def process_endpoint(
     request: Request,
@@ -89,10 +37,8 @@ async def process_endpoint(
     clip_max_seconds: Optional[str] = Form(None),
     auto_hook: Optional[str] = Form(None),
     auto_hook_style: Optional[str] = Form(None),
-    thumbnail_session_id: Optional[str] = Form(None),
     captions: Optional[str] = Form(None),
     upload_id: Optional[str] = Form(None),
-    max_minutes: Optional[str] = Form(None),
     source_start: Optional[str] = Form(None),
     source_end: Optional[str] = Form(None),
     clip_ranges: Optional[str] = Form(None),
@@ -101,8 +47,8 @@ async def process_endpoint(
     tweet_card_json: Optional[str] = Form(None, alias="tweet_card"),
 ):
     api_key = await core.resolve_gemini(request)
-    if not api_key and not (core.llm_backend.active() and not core.BILLING_ENABLED):
-        # Self-host with an OpenAI-compatible server configured needs no
+    if not api_key and not core.llm_backend.active():
+        # With an OpenAI-compatible server configured there is no need for a
         # Google key for the core pipeline: the moment picker runs there and
         # the frame-based stages degrade on their own (layout_picker returns
         # "none", silent videos fail with a message that says why).
@@ -127,10 +73,8 @@ async def process_endpoint(
         clip_max_seconds = body.get("clip_max_seconds")
         auto_hook = body.get("auto_hook")
         auto_hook_style = body.get("auto_hook_style")
-        thumbnail_session_id = body.get("thumbnail_session_id")
         captions = body.get("captions")
         upload_id = body.get("upload_id")
-        max_minutes = body.get("max_minutes")
         source_start = body.get("source_start")
         source_end = body.get("source_end")
         clip_ranges = body.get("clip_ranges")
@@ -154,30 +98,16 @@ async def process_endpoint(
         raise HTTPException(status_code=400, detail=(
             "clip_ranges and source_start / source_end cannot be combined."))
     # A bad per-job card config is the caller's mistake: 400 before any work.
-    card_scope = card_job = None
+    card_job = None
     if tweet_card_json not in (None, ""):
-        card_scope = await core._tweet_card_scope(request)
-        card_job = core._tweet_card_checked(tweet_card_json, card_scope[0])
-
-    # Module handover (issue #68): reuse the Thumbnail Studio source video and
-    # its transcript so publishing to YouTube can flow straight into clip
-    # generation without re-uploading or re-transcribing.
-    thumb_session = None
-    if thumbnail_session_id and not url and not file:
-        thumb_session = core.thumbnail_sessions.get(thumbnail_session_id)
-        if not thumb_session:
-            raise HTTPException(status_code=404, detail="Thumbnail session not found or expired")
-        await core._assert_job_owner(request, thumb_session)
-        src = thumb_session.get("video_path")
-        if not src or not os.path.exists(src):
-            raise HTTPException(status_code=404, detail="Source video for this session is no longer on disk")
+        card_job = core._tweet_card_checked(tweet_card_json, core._tweet_card_scope()[0])
 
     # Agent upload (POST /api/uploads + PUT): the file is already on disk.
     upload_slot = None
-    if upload_id and not url and not file and not thumb_session:
-        upload_slot = core._take_pending_upload(upload_id, await core._owner_id(request))
+    if upload_id and not url and not file:
+        upload_slot = core._take_pending_upload(upload_id)
 
-    if not url and not file and not thumb_session and not upload_slot:
+    if not url and not file and not upload_slot:
         raise HTTPException(status_code=400, detail="Must provide URL, File or upload_id")
 
     # Completion callback: reject unsafe targets NOW (clear 400) — delivery
@@ -197,8 +127,7 @@ async def process_endpoint(
         raise HTTPException(status_code=403, detail="YouTube URL ingest is disabled on this deployment. Please upload a file you own.")
 
     # Refuse a URL no server-side fetch may touch before anything fetches it:
-    # the quality probe below used to run yt-dlp on it unvalidated (tailnet
-    # hosts included) and ahead of the balance / rate checks.
+    # the quality probe below runs yt-dlp on it.
     if url:
         await core._validate_source_url(url)
 
@@ -213,8 +142,7 @@ async def process_endpoint(
         "ip": client_ip,
         "user_agent": user_agent,
         "timestamp": time.time(),
-        "source": ("thumbnail_session" if thumb_session else "upload_id" if upload_slot
-                   else "url" if url else "file"),
+        "source": "upload_id" if upload_slot else "url" if url else "file",
     }
 
     job_id = str(uuid.uuid4())
@@ -233,15 +161,15 @@ async def process_endpoint(
     else:
         env.pop("GEMINI_API_KEY", None)  # local-LLM job: main.py must not find a stale key
     # Keys the caller supplied: they travel to the child in env only (never
-    # argv, the manifest or .owner) and are masked in the job's log.
+    # argv or the manifest) and are masked in the job's log.
     user_secrets = [k for k in (core._user_secret(request, "X-Gemini-Key"),)
                     if k and k == (api_key or "").strip()]
-    if core._byok_headers_allowed():
-        twitch_id = core._user_secret(request, "X-Twitch-Client-Id")
-        twitch_secret = core._user_secret(request, "X-Twitch-Client-Secret")
-        if twitch_id and twitch_secret:
-            env["TWITCH_CLIENT_ID"], env["TWITCH_CLIENT_SECRET"] = twitch_id, twitch_secret
-            user_secrets += [twitch_id, twitch_secret]
+    twitch_id = core._user_secret(request, "X-Twitch-Client-Id")
+    twitch_secret = core._user_secret(request, "X-Twitch-Client-Secret")
+    if twitch_id and twitch_secret:
+        env["TWITCH_CLIENT_ID"], env["TWITCH_CLIENT_SECRET"] = twitch_id, twitch_secret
+        user_secrets += [twitch_id, twitch_secret]
+
     # The stdio fix above only covers this process. main.py prints an emoji on
     # its first line and configures nothing, so on a cp1252 console the child
     # still dies before it renders anything -- the server starts and every job
@@ -249,14 +177,13 @@ async def process_endpoint(
     env.setdefault("PYTHONIOENCODING", "utf-8")
 
     # Optional layouts are per job. The renderer reads these at import time in
-    # the subprocess, so they must be set before Popen — same path WATERMARK
-    # already takes.
+    # the subprocess, so they must be set before Popen.
     chosen = core.layout_env(layouts)
     env.update(chosen)
     if chosen:
         print(f"[layouts] job={job_id} enabled={sorted(chosen)}")
     if chosen.get("TWEET_CARD") == "1":
-        env.update(await core._tweet_card_job_env(request, card_scope, card_job))
+        env.update(core._tweet_card_job_env(card_job))
 
     # Auto-hook: burn each clip's Gemini hook text during the render. Off when
     # the field is absent, so API/MCP/webhook callers keep their old output
@@ -331,28 +258,6 @@ async def process_endpoint(
         # re-render path cuts new segments from it, and it ages out with the
         # rest of the job (retention window + OUTPUT_MAX_GB cap) either way.
         cmd.extend(["-u", url, "--keep-original"])
-    elif thumb_session:
-        # Hardlink (or copy) the session's video under the job's name so source
-        # lookup, the clip editor and the preview treat it exactly like a normal
-        # upload; the transcript rides along so the pipeline skips Whisper.
-        src = thumb_session["video_path"]
-        src_duration = core._media_duration_seconds(src)
-        if core.MIN_SOURCE_SECONDS > 0 and 0 < src_duration < core.MIN_SOURCE_SECONDS:
-            shutil.rmtree(job_output_dir, ignore_errors=True)
-            core._reject_short_source(src_duration)
-        input_path = os.path.join(core.UPLOAD_DIR, f"{job_id}_{os.path.basename(src)}")
-        try:
-            os.link(src, input_path)
-        except OSError:
-            shutil.copyfile(src, input_path)
-        cmd.extend(["-i", input_path])
-        # An empty transcript (e.g. a silent or music-only source) is not worth
-        # forwarding: main.py would reject it and retranscribe anyway.
-        if thumb_session.get("transcript_ready") and (thumb_session.get("transcript") or {}).get("segments"):
-            transcript_path = os.path.join(job_output_dir, "source_transcript.json")
-            with open(transcript_path, "w") as f:
-                json.dump(thumb_session["transcript"], f)
-            cmd.extend(["--transcript", transcript_path])
     elif upload_slot:
         # Move the pre-uploaded file under the job's name so it is cleaned up
         # with the job like any other upload; the slot is consumed.
@@ -401,77 +306,46 @@ async def process_endpoint(
 
     print(f"[attestation] job={job_id} ip={attestation['ip']} source={attestation['source']} ack=true")
 
-    # Meter + reserve minutes for managed users (no-op for BYOK / self-host).
-    # A refusal (402 quota, 429 job limit, 400 unreadable source) deletes the
-    # source it was handed instead of leaving up to MAX_FILE_SIZE_MB on disk
-    # until the retention sweep; an agent upload goes back to its slot.
+    # A refused range deletes the source it was handed instead of leaving up to
+    # MAX_FILE_SIZE_MB on disk; an agent upload goes back to its slot.
+    partial = None
     try:
-        user_id, priority, reservation_id, user_plan, partial = await core.reserve_process_minutes(
-            request, url, input_path, job_id, max_minutes=max_minutes, source_range=source_range,
-            **({"clip_ranges": clip_ranges} if clip_ranges else {}))
-        if partial is None and reservation_id is None and (source_range or clip_ranges):
+        if source_range or clip_ranges:
             duration = 0.0 if url or not input_path else core._media_duration_seconds(input_path)
             if clip_ranges:
                 core.check_clip_ranges_fit(clip_ranges, duration)
                 source_range = core.clip_ranges_cover(clip_ranges, duration)
-            partial = core.unmetered_partial(source_range, duration)
+            partial = core.source_cut(source_range, duration)
     except BaseException:
         core._discard_rejected_source(input_path, job_output_dir,
                                  upload_slot=upload_slot, upload_id=upload_id)
         raise
-    if getattr(request.state, "paid_allowed", True) is False:
-        # Daily paid-proxy budget hit: this job runs on the free routes only.
-        env.pop("PROXY_URL", None)
 
     # Pre-flight quality gate: probe the offered resolution BEFORE starting, so
     # the user can abort (refresh cookies / update yt-dlp) instead of burning
     # 20 min on a 360p-only source. Fail-open: any probe error starts normally.
     # The probe also runs under force_low_quality so the short-source check
-    # can't be bypassed through the quality-gate confirm. It runs AFTER the
-    # metering step (entitlement, job limit, balance, the hourly probe cap), so
-    # an account with no minutes cannot use it as a free yt-dlp runner; a
-    # rejection hands the reservation back.
+    # can't be bypassed through the quality-gate confirm.
     if url and (core.QUALITY_GATE_MIN_HEIGHT > 0 or core.MIN_SOURCE_SECONDS > 0):
         try:
             gate = await core._quality_gate(url, force_low)
         except BaseException:
-            await core._drop_unstarted_job(reservation_id, job_output_dir)
+            shutil.rmtree(job_output_dir, ignore_errors=True)
             raise
         if gate is not None:
-            await core._drop_unstarted_job(reservation_id, job_output_dir)
+            shutil.rmtree(job_output_dir, ignore_errors=True)
             return gate
 
-    # A metered URL job never processes more than it paid for: the duration
-    # came from the metering probe, but the download is a second request and
-    # a server can answer it with a much longer file. main.py cuts anything
-    # clearly past the reserved minutes (partial jobs already carry a cut).
-    source_cap = getattr(request.state, "reserved_minutes", None)
-    if url and source_cap and not partial:
-        env["SOURCE_CAP_MINUTES"] = str(source_cap)
-    else:
-        env.pop("SOURCE_CAP_MINUTES", None)
-        source_cap = None
-    skip_statics = bool(url) and bool(getattr(request.state, "skip_statics", False))
-    if skip_statics:
-        env["DOWNLOAD_SKIP_STATICS"] = "1"
-    else:
-        env.pop("DOWNLOAD_SKIP_STATICS", None)
     if partial:
-        # main.py cuts the source down to this many minutes before anything
+        # main.py cuts the source down to this stretch before anything
         # reads it, so the whole pipeline (and the editor) sees a short video.
         core._apply_source_cut(env, partial)
-    if user_plan == "free":
-        # Free-plan clips carry a burned-in watermark (applied by the main.py
-        # subprocess after each clip renders).
-        env["WATERMARK"] = "1"
-
     # Absolute-URL base for the webhook payload: explicit env wins (the API may
     # sit behind a proxy whose forwarded headers we can't trust), else what the
     # caller connected to.
     api_base = os.environ.get("PUBLIC_API_URL", "").rstrip("/") or str(request.base_url).rstrip("/")
 
     # Enqueue Job
-    core._end_submission(job_id)  # from here the job counts in `jobs` itself
     core.jobs[job_id] = {
         'status': 'queued',
         'logs': core._TimedLog([f"Job {job_id} queued."]),
@@ -480,40 +354,17 @@ async def process_endpoint(
         'user_secrets': tuple(user_secrets),
         'output_dir': job_output_dir,
         'attestation': attestation,
-        'user_id': user_id,
-        'reservation_id': reservation_id,
-        'watermark': env.get("WATERMARK") == "1",
         'partial': partial,
         'webhook_url': webhook_url,
         'webhook_secret': webhook_secret,
         'base_url': api_base,
-        # Read by the ClipsDelivered/JobFailed analytics event (plan).
-        'user_plan': user_plan,
-        # API callers poll or get the webhook; the clips-ready email is for
-        # people who left the dashboard tab.
-        'via_api_key': core.request_uses_api_key(request),
     }
 
-    # Persist the owner so recovered jobs keep their multi-tenant guard after a
-    # restart (see _recover_jobs_from_disk).
-    if user_id is not None:
-        try:
-            os.makedirs(job_output_dir, exist_ok=True)
-            with open(os.path.join(job_output_dir, ".owner"), "w") as f:
-                f.write(str(user_id))
-        except Exception as e:
-            print(f"⚠️ Could not persist job owner for {job_id}: {e}")
+    # Resume manifest: enough to re-run this job if the server stops
+    # mid-job. No secrets — the env is rebuilt from os.environ on resume.
+    core._write_resume_manifest(job_id, cmd, webhook_url=webhook_url,
+                                webhook_secret=webhook_secret,
+                                base_url=api_base, partial=partial)
+    core._enqueue_job(job_id)
 
-    # Resume manifest: enough to re-run this job if the container dies mid-flight
-    # (a redeploy). No secrets — the env is rebuilt from os.environ on resume.
-    core._write_resume_manifest(job_id, cmd, priority, user_id, reservation_id,
-                           watermark=core.jobs[job_id]['watermark'],
-                           webhook_url=webhook_url, webhook_secret=webhook_secret,
-                           base_url=api_base, partial=partial,
-                           source_cap_minutes=source_cap, skip_statics=skip_statics,
-                           via_api_key=core.jobs[job_id]['via_api_key'])
-
-    core._enqueue_job(job_id, priority)
-
-    return {"job_id": job_id, "status": "queued", "partial": partial,
-            "first_video": bool(getattr(request.state, "first_video", False))}
+    return {"job_id": job_id, "status": "queued", "partial": partial}

@@ -336,8 +336,6 @@ def doctor(connect=Obs.from_env):
         "replay folder: set OBS_REPLAY_DIR to a folder OBS saves replays in, readable by you")
     gb = free_gb(RAW_DIR if os.path.isdir(RAW_DIR) else ".")
     say(gb >= MIN_FREE_GB, f"{gb:.1f} GB free (needs {MIN_FREE_GB} GB)")
-    say(True, "API key is set" if os.environ.get("SILENTSHORTS_API_KEY")
-        else "API key is not set (fine for self-host; Cloud needs SILENTSHORTS_API_KEY)")
     try:
         obs = connect()
     except Exception as e:

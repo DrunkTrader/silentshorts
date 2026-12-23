@@ -35,19 +35,13 @@ async def generate_effects_config(
 
     if not final_api_key:
         raise core.gemini_missing_error()
-
-    await core._ensure_job_files(req.job_id, request)
     if req.job_id not in core.jobs:
         raise HTTPException(status_code=404, detail="Job not found")
 
     job = core.jobs[req.job_id]
-    await core._assert_job_owner(request, job)
     if 'result' not in job or 'clips' not in job['result']:
         raise HTTPException(status_code=400, detail="Job result not available")
 
-    # Meter the managed Gemini call (no-op for self-host).
-    fx_minutes = await core._ai_edit_minutes(request, req.job_id) if core.BILLING_ENABLED else 0
-    reservation_id = await core.reserve_managed_action(request, fx_minutes, req.job_id, "effects")
 
     try:
         # Resolve input path
@@ -126,18 +120,11 @@ async def generate_effects_config(
 
         if effects_config is None:
             raise HTTPException(status_code=500, detail="Failed to generate effects config from Gemini")
-
-        if reservation_id:
-            await core._metering.commit_reservation(reservation_id)
         return {"effects": effects_config}
 
     except HTTPException:
-        if reservation_id:
-            await core._metering.release_reservation(reservation_id)
         raise
     except Exception as e:
-        if reservation_id:
-            await core._metering.release_reservation(reservation_id)
         print(f"❌ Effects Generation Error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -152,14 +139,11 @@ async def add_subtitles(req: core.SubtitleRequest, request: Request):
                 detail=f"Unknown preset. Use one of: {', '.join(core.CAPTION_PRESETS)}.")
         req = req.model_copy(update={k: v for k, v in preset.items()
                                      if k not in req.model_fields_set})
-    await core.require_managed_entitlement(request)
-    await core._ensure_job_files(req.job_id, request)
     if req.job_id not in core.jobs:
         raise HTTPException(status_code=404, detail="Job not found")
     
     # Reload job data from disk just in case metadata was updated
     job = core.jobs[req.job_id]
-    await core._assert_job_owner(request, job)
 
     # We need to access metadata.json to get the transcript
     output_dir = os.path.join(core.OUTPUT_DIR, req.job_id)
@@ -266,27 +250,11 @@ async def add_subtitles(req: core.SubtitleRequest, request: Request):
     output_filename = f"subtitled_{generation_id}_{filename}"
     output_path = os.path.join(output_dir, output_filename)
 
-    # Burning captions is FREE. They're table stakes for short-form — a clip
-    # without them barely works on any platform — and the cost is nil: the SRT
-    # comes from the transcript already sitting in metadata.json, and the burn is
-    # a single short FFmpeg pass (4s on CPU for a 12s clip, 1-2s on the GPU).
-    # Charging 2 minutes for that meant 10% of the whole free monthly quota per
-    # captioned clip, roughly what generating the clip cost in the first place —
-    # so people skipped it: only 9% of delivered clips had captions (prod audit,
-    # 25-jul-2026). The endpoint is already gated by require_managed_entitlement
-    # above, so this is not an open door.
-    #
-    # The dubbed path is the exception and keeps the charge: it runs a fresh
-    # Whisper transcription over the translated audio, which is real work.
     is_dubbed = filename.startswith("translated_")
-    subtitle_minutes = (core._cloud_config.subtitle_minutes_for(filename)
-                        if core.BILLING_ENABLED else 0)
-    reservation_id = await core.reserve_managed_action(
-        request, subtitle_minutes, req.job_id, "subtitle")
 
     try:
         # 1. Generate SRT — from the existing transcript, or a fresh
-        # transcription when the audio was dubbed (see the metering note above).
+        # transcription when the audio was dubbed.
         if is_dubbed:
             print(f"🎙️ Dubbed video detected, transcribing audio for subtitles...")
             def run_transcribe_srt():
@@ -324,14 +292,7 @@ async def add_subtitles(req: core.SubtitleRequest, request: Request):
         
     except Exception as e:
         print(f"❌ Subtitle Error: {e}")
-        if reservation_id:
-            await core._metering.release_reservation(reservation_id)
         raise HTTPException(status_code=500, detail=str(e))
-
-    if reservation_id:
-        await core._metering.commit_reservation(reservation_id)
-
-    output_filename = await core._deliver(request, req.job_id, output_filename)
 
     # 3. Update Result and Metadata
     # Update InMemory Jobs
@@ -359,8 +320,6 @@ async def add_subtitles(req: core.SubtitleRequest, request: Request):
         print(f"⚠️ Failed to update metadata.json: {e}")
         # Non-critical, but good for persistence
 
-    core._archive_clip_edit_bg(req.job_id, req.clip_index, output_filename)
-
     return {
         "success": True,
         "new_video_url": f"/videos/{req.job_id}/{output_filename}"
@@ -381,13 +340,9 @@ async def remove_subtitles(req: RemoveSubtitlesRequest, request: Request):
     no quota: the pipeline always keeps the clean file next to the derived
     ``subtitled_<ts>_`` one, so removing is just choosing the other file.
     """
-    await core.require_managed_entitlement(request)
-    await core._ensure_job_files(req.job_id, request)
     if req.job_id not in core.jobs:
         raise HTTPException(status_code=404, detail="Job not found")
     job = core.jobs[req.job_id]
-    await core._assert_job_owner(request, job)
-    core._check_editor_rate(await core._owner_id(request))
 
     output_dir = os.path.join(core.OUTPUT_DIR, req.job_id)
     json_files = glob.glob(os.path.join(output_dir, "*_metadata.json"))
@@ -411,10 +366,6 @@ async def remove_subtitles(req: RemoveSubtitlesRequest, request: Request):
     if not os.path.exists(os.path.join(output_dir, filename)):
         raise HTTPException(status_code=404,
                             detail="The original clip is no longer available.")
-
-    # Free plan: the un-captioned file is served through its wm_ copy, which
-    # is reused when the clip shipped that way (no encode).
-    filename = await core._deliver(request, req.job_id, filename)
     new_url = f"/videos/{req.job_id}/{filename}"
     if req.clip_index < len(job.get('result', {}).get('clips', [])):
         job['result']['clips'][req.clip_index]['video_url'] = new_url
@@ -424,8 +375,6 @@ async def remove_subtitles(req: RemoveSubtitlesRequest, request: Request):
         core.write_json_atomic(json_files[0], data, indent=4)
     except Exception as e:
         print(f"⚠️ Failed to update metadata.json: {e}")
-
-    core._archive_clip_edit_bg(req.job_id, req.clip_index, filename)
     return {"success": True, "new_video_url": new_url}
 
 
@@ -445,13 +394,10 @@ class HookRequest(BaseModel):
 
 @router.post("/api/hook")
 async def add_hook(req: HookRequest, request: Request):
-    await core.require_managed_entitlement(request)
-    await core._ensure_job_files(req.job_id, request)
     if req.job_id not in core.jobs:
         raise HTTPException(status_code=404, detail="Job not found")
 
     job = core.jobs[req.job_id]
-    await core._assert_job_owner(request, job)
     output_dir = os.path.join(core.OUTPUT_DIR, req.job_id)
     json_files = glob.glob(os.path.join(output_dir, "*_metadata.json"))
     
@@ -499,7 +445,6 @@ async def add_hook(req: HookRequest, request: Request):
         # clip had them) go back on below.
         output_filename = filename
         output_path = input_path
-        reservation_id = None
     else:
         output_filename = f"hooked_{int(time.time())}_{filename}"
         output_path = os.path.join(output_dir, output_filename)
@@ -508,10 +453,6 @@ async def add_hook(req: HookRequest, request: Request):
         size_map = {"S": 0.8, "M": 1.0, "L": 1.3}
         font_scale = size_map.get(req.size, 1.0)
 
-        # Meter the FFmpeg overlay re-encode (no-op for BYOK / self-host).
-        hook_minutes = core._cloud_config.EDITOR_ACTION_MINUTES if core.BILLING_ENABLED else 0
-        reservation_id = await core.reserve_managed_action(
-            request, hook_minutes, req.job_id, "hook")
 
         try:
             # Run in thread pool
@@ -527,12 +468,7 @@ async def add_hook(req: HookRequest, request: Request):
 
         except Exception as e:
             print(f"❌ Hook Error: {e}")
-            if reservation_id:
-                await core._metering.release_reservation(reservation_id)
             raise HTTPException(status_code=500, detail=str(e))
-
-        if reservation_id:
-            await core._metering.commit_reservation(reservation_id)
 
     # Captions back on top (see /api/edit for the same invariant).
     if had_captions:
@@ -540,8 +476,6 @@ async def add_hook(req: HookRequest, request: Request):
             None, core._reapply_captions, req.job_id, req.clip_index, output_path)
         if recap:
             output_filename = os.path.basename(recap)
-
-    output_filename = await core._deliver(request, req.job_id, output_filename)
 
     # Record the burned hook so the editor knows what the clip carries (the
     # auto-hook pipeline writes the same key).
@@ -572,8 +506,6 @@ async def add_hook(req: HookRequest, request: Request):
             print(f"✅ Metadata updated with hook video for clip {req.clip_index}")
     except Exception as e:
         print(f"⚠️ Failed to update metadata.json: {e}")
-
-    core._archive_clip_edit_bg(req.job_id, req.clip_index, output_filename)
 
     return {
         "success": True,

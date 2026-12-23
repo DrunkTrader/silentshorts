@@ -25,31 +25,12 @@ router = APIRouter()
 
 @router.get("/api/source-url/{job_id}", dependencies=[Depends(core.valid_job_id)])
 async def get_source_url(job_id: str, request: Request):
-    """Mint a short-lived signed URL for this job's source video.
-
-    A `<video src>` cannot carry an Authorization header, which is why
-    /api/source was left open in the first place. So the owner asks for a
-    capability URL here, with the bearer token, and hands the player that.
-    """
-    record = core._job_record(job_id)
-    if record is None:
-        # No record means no owner to check, and minting anyway would hand out
-        # a working key to whoever asked: the one door in this design that
-        # gives a capability without asking who you are. A real job resolves
-        # here (metadata recovers it, an in-flight one has a manifest naming
-        # its owner), so the only callers this turns away are asking about a
-        # job that does not exist. Off billing there is nothing to protect and
-        # the self-host preview must keep working.
-        if core.BILLING_ENABLED:
-            raise HTTPException(status_code=404, detail="Source not found")
-    else:
-        await core._assert_job_owner(request, record)
-    return {"url": core._signed_source_url(job_id)}
+    """The URL a `<video>` tag can play this job's source from."""
+    return {"url": core._source_url(job_id)}
 
 
 @router.get("/api/source/{job_id}", dependencies=[Depends(core.valid_job_id)])
 async def get_source_video(job_id: str, request: Request,
-                           exp: int = 0, sig: str = "",
                            start: Optional[float] = None, end: Optional[float] = None):
     """Stream a job's original source video for the live-analysis preview and
     the clip editor's source monitor.
@@ -57,29 +38,7 @@ async def get_source_video(job_id: str, request: Request,
     Uploaded sources are blob URLs in the browser and don't survive a reload,
     so the recovered session points the preview here instead.
 
-    This one endpoint serves the untouched original, which for a URL job is the
-    file we downloaded. Left open it is a public downloader wearing a UUID, so
-    a cloud job with an owner needs either a signed URL from /api/source-url or
-    a bearer token on the request. Self-host and ownerless BYOK jobs are
-    unchanged: there is no owner to check and no secret to sign with.
     """
-    signed = (
-        core.BILLING_ENABLED and sig
-        and exp > time.time()
-        and hmac.compare_digest(sig, core._source_signature(job_id, exp))
-    )
-    # Gated on BILLING_ENABLED, not just on `signed`: _job_record falls through
-    # to _job_view_from_disk, which rescans the whole output directory. Off
-    # billing there is no owner to find, so that scan would run on every single
-    # preview load and buy nothing.
-    if not signed and core.BILLING_ENABLED:
-        record = core._job_record(job_id)
-        if record is not None and record.get("user_id") is not None:
-            await core._assert_job_owner(request, record)
-        else:
-            # The job folder can be gone (size cap, sweep) while uploads/<id>_*
-            # is still there: the owner then comes from .owner / the Project row.
-            await core._assert_disk_job_owner(request, job_id)
     source_path = core._locate_source_for_range(job_id, start, end)[0]
     if not source_path:
         raise HTTPException(status_code=404, detail="Source not found")
@@ -89,11 +48,6 @@ async def get_source_video(job_id: str, request: Request,
 @router.get("/api/jobs/{job_id}/download-all", dependencies=[Depends(core.valid_job_id)])
 async def download_all_clips(job_id: str, request: Request):
     """Bundle the current version of every clip of a job into one ZIP."""
-    await core._ensure_job_files(job_id, request)
-    if job_id in core.jobs and core.jobs[job_id].get("user_id") is not None:
-        await core._assert_job_owner(request, core.jobs[job_id])
-    else:
-        await core._assert_disk_job_owner(request, job_id)
 
     output_dir = os.path.join(core.OUTPUT_DIR, job_id)
     json_files = glob.glob(os.path.join(output_dir, "*_metadata.json"))

@@ -1,5 +1,5 @@
 """yt-dlp client selection for YouTube, shared by the download (``main.py``)
-and the duration probe (``cloud/metering.py``) so the two cannot drift.
+and the chat-replay fetch (``chat_signal.py``) so the two cannot drift.
 
 Why the client list is explicit. With account cookies yt-dlp's defaults are
 ``tv_downgraded`` + ``web``, and for a share of videos both come back
@@ -159,3 +159,47 @@ def fallback_extractor_args(bgutil_http, bgutil_script):
     format, which is enough for a probe and better than no download."""
     return {**pot_provider_args(bgutil_http, bgutil_script),
             "youtube": {"player_client": list(HD_CLIENTS)}}
+
+
+_CONTENT_HINTS = (
+    "private video", "has been removed", "members-only",
+    "join this channel", "not available on this app", "is not a valid url",
+    "unsupported url", "no video formats found", "premieres in", "will begin in",
+    "this live event", "no duration in metadata", "requested format is not available",
+    "account has been terminated", "video is age", "confirm your age",
+    # An uploader's country block: the residential pool exits from the same
+    # blocked countries, so the paid probe failed with the identical error in
+    # 5 of the 6 cases between 3-sep and 5-sep-2026 (3.6 MB each, and the
+    # Telegram alert claimed the paid proxy "answered").
+    "available in your country", "in your country", "geo-restricted", "geoblock",
+    "blocked it in your country",
+)
+# Errors on a free (static) route that a different IP could fix. Only these
+# justify spending the per-GB proxy on the same URL; a private, removed or
+# members-only video fails the same on every IP, and a live stream has no
+# duration anywhere. Before this list every one of those went to the paid
+# proxy twice (both extractors), ~1.7 MB a time — the "1.76 MB, 2 requests"
+# rows that filled the DataImpulse panel on 31-aug-2026.
+_IP_SPECIFIC_HINTS = (
+    "sign in to confirm you", "not a bot", "http error 403", "http error 429",
+    "http error 407", "http error 502", "http error 503", "proxyerror",
+    "tunnel connection failed", "connection reset", "timed out", "timeout",
+    "unable to download webpage", "unable to download api page",
+    # "Video unavailable" looks like a content error but is NOT reliable on
+    # the static pool: on 1-sep-2026 five videos "unavailable" on all three
+    # Decodo IPs downloaded fine through the residential proxy (proxy_usage
+    # rows 19:33-07:07). YouTube serves a fake unavailable to IPs it dislikes
+    # — the same symptom as the 19-aug server-IP ban. A truly dead link costs
+    # ~3 MB to re-check; a real video wrongly refused costs the job.
+    "video unavailable",
+    "remote end closed", "connection refused", "network is unreachable",
+    "name or service not known", "eof occurred",
+)
+
+
+def static_failure_warrants_paid(err) -> bool:
+    """Does this failure on a free route justify retrying through the paid proxy?"""
+    e = str(err or "").lower()
+    if any(h in e for h in _CONTENT_HINTS):
+        return False
+    return any(h in e for h in _IP_SPECIFIC_HINTS)

@@ -13,7 +13,7 @@ app_module = pytest.importorskip("silentshorts.api.app")
 
 
 def test_self_host_default_is_the_local_dashboard_not_a_wildcard():
-    origins = app_module._cors_origins(False, env={})
+    origins = app_module._cors_origins(env={})
     assert "*" not in origins
     assert "http://localhost:5175" in origins
     assert "http://localhost:5173" in origins
@@ -21,13 +21,13 @@ def test_self_host_default_is_the_local_dashboard_not_a_wildcard():
 
 def test_allowed_origins_env_overrides_the_default():
     env = {"ALLOWED_ORIGINS": "https://studio.example.com, https://b.example.com"}
-    assert app_module._cors_origins(False, env=env) == [
+    assert app_module._cors_origins(env=env) == [
         "https://studio.example.com", "https://b.example.com"]
 
 
 def test_blank_allowed_origins_falls_back_to_the_default():
-    assert app_module._cors_origins(False, env={"ALLOWED_ORIGINS": " , "}) == \
-        app_module._SELF_HOST_CORS_ORIGINS
+    assert app_module._cors_origins(env={"ALLOWED_ORIGINS": " , "}) == \
+        app_module._LOCAL_CORS_ORIGINS
 
 
 def _preflight(origin, **extra):

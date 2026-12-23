@@ -32,8 +32,8 @@ def _reserve(c):
     return c.post("/api/uploads", json={"filename": "a.mp4"})
 
 
-def test_self_host_caps_open_slots_for_the_whole_server(uploads, monkeypatch):
-    monkeypatch.setattr(uploads_routes, "MAX_PENDING_UPLOADS_SELF_HOST", 2)
+def test_open_slots_are_capped(uploads, monkeypatch):
+    monkeypatch.setattr(uploads_routes, "MAX_PENDING_UPLOADS", 2)
 
     async def go():
         async with _client() as c:
@@ -42,7 +42,7 @@ def test_self_host_caps_open_slots_for_the_whole_server(uploads, monkeypatch):
 
 
 def test_a_freed_slot_makes_room_again(uploads, monkeypatch):
-    monkeypatch.setattr(uploads_routes, "MAX_PENDING_UPLOADS_SELF_HOST", 1)
+    monkeypatch.setattr(uploads_routes, "MAX_PENDING_UPLOADS", 1)
 
     async def go():
         async with _client() as c:

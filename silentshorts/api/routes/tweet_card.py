@@ -29,7 +29,7 @@ def _saved_tweet_card_profile(profile_path):
 @router.post("/api/tweet-card/avatar")
 async def tweet_card_avatar(request: Request, file: UploadFile = File(...)):
     """Store an avatar as a square PNG; returns its id for ``profile.avatar``."""
-    avatar_dir, _profile, prefix = await core._tweet_card_scope(request)
+    avatar_dir, _profile, prefix = core._tweet_card_scope()
     data = bytearray()
     while chunk := await file.read(1024 * 1024):
         data.extend(chunk)
@@ -65,14 +65,14 @@ def _tweet_card_profile_view(saved, avatar_dir, prefix):
 
 @router.get("/api/tweet-card/profile")
 async def tweet_card_profile_get(request: Request):
-    avatar_dir, profile_path, prefix = await core._tweet_card_scope(request)
+    avatar_dir, profile_path, prefix = core._tweet_card_scope()
     return _tweet_card_profile_view(_saved_tweet_card_profile(profile_path), avatar_dir, prefix)
 
 
 @router.put("/api/tweet-card/profile")
 async def tweet_card_profile_put(request: Request):
     """Replace the saved profile with the (partial) config in the body."""
-    avatar_dir, profile_path, prefix = await core._tweet_card_scope(request)
+    avatar_dir, profile_path, prefix = core._tweet_card_scope()
     try:
         body = await request.json()
     except ValueError:
@@ -87,7 +87,7 @@ async def tweet_card_profile_put(request: Request):
 async def tweet_card_preview(request: Request):
     """A still of the card over a placeholder frame: the saved profile with the
     body's partial config on top. One render at a time."""
-    avatar_dir, profile_path, _prefix = await core._tweet_card_scope(request)
+    avatar_dir, profile_path, _prefix = core._tweet_card_scope()
     try:
         body = await request.json()
     except ValueError:

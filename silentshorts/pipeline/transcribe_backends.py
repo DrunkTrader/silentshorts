@@ -55,9 +55,8 @@ _ASR_SLOTS = int(os.environ.get("ASR_GPU_CONCURRENCY", "1"))
 _ASR_GATE = threading.Semaphore(_ASR_SLOTS)
 
 
-# Host-wide cap on GPU transcriptions, across job processes AND across the two
-# containers of a deploy handover (the lock files live on the shared output/
-# volume). _ASR_GATE above only serialises threads inside one process; every
+# Host-wide cap on GPU transcriptions, across job processes (the lock files live in
+# output/). _ASR_GATE above only serialises threads inside one process; every
 # main.py job is its own process, so eight jobs could all load Parakeet at
 # once. Peak per transcription is ~4-6 GB on a 20 GB card (prod, 22-sep-2026).
 ASR_HOST_SLOTS = int(os.environ.get("ASR_HOST_SLOTS", "2"))
@@ -131,8 +130,7 @@ _NULL_GATE = _NullGate()
 class _TranscribeProgress:
     """Emits '🎙️ Transcribing… NN% (Xs)' lines at 25% steps.
 
-    These are the only transcription lines cloud users see (log_view keeps
-    them), so they must stay free of technical detail.
+    The dashboard shows them as they are, so keep them free of technical detail.
     """
 
     def __init__(self, total_seconds):

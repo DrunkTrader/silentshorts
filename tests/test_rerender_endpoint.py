@@ -77,8 +77,6 @@ def job(tmp_path, monkeypatch):
         "status": "completed",
         "logs": [],
         "result": {"clips": [dict(clip)], "cost_analysis": {}},
-        "user_id": None,
-        "watermark": False,
     }
     try:
         yield {"dir": job_dir, "meta_path": job_dir / "mytitle_metadata.json"}
@@ -119,7 +117,6 @@ class TestGetEdl:
         assert [w["w"] for w in data["words"]] == ["hello", "world", "again"]
         assert data["limits"]["max_segments"] == recut.MAX_SEGMENTS
         # Self-host meters nothing.
-        assert data["rerender_minutes"] == 0
 
     def test_ships_words_far_outside_the_clip(self, job):
         """The EDL carries the WHOLE source transcript. The old ±45s window
@@ -247,7 +244,6 @@ class TestRerenderPaths:
         assert call["output_format"] == "auto"
         # The free-plan mark is applied at delivery (app._deliver), never
         # inside the recut, so the served twins stay clean for an upgrade.
-        assert not call.get("watermark")
         # Source-absolute times, not rebased.
         assert call["segments"] == [{"start": 45.0, "end": 55.0}]
 

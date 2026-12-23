@@ -38,13 +38,10 @@ async def translate_clip(
     """Translate a video clip to a different language using ElevenLabs dubbing."""
     if not x_elevenlabs_key:
         raise HTTPException(status_code=400, detail="Missing X-ElevenLabs-Key header")
-
-    await core._ensure_job_files(req.job_id, request)
     if req.job_id not in core.jobs:
         raise HTTPException(status_code=404, detail="Job not found")
 
     job = core.jobs[req.job_id]
-    await core._assert_job_owner(request, job)
     output_dir = os.path.join(core.OUTPUT_DIR, req.job_id)
     json_files = glob.glob(os.path.join(output_dir, "*_metadata.json"))
 
@@ -103,8 +100,6 @@ async def translate_clip(
     await loop.run_in_executor(
         None, lambda: mark_ai_generated(output_path, "AI voice dubbing"))
 
-    output_filename = await core._deliver(request, req.job_id, output_filename)
-
     # Update InMemory Jobs
     if req.clip_index < len(job['result']['clips']):
          job['result']['clips'][req.clip_index]['video_url'] = f"/videos/{req.job_id}/{output_filename}"
@@ -118,8 +113,6 @@ async def translate_clip(
             print(f"✅ Metadata updated with translated video for clip {req.clip_index}")
     except Exception as e:
         print(f"⚠️ Failed to update metadata.json: {e}")
-
-    core._archive_clip_edit_bg(req.job_id, req.clip_index, output_filename)
 
     return {
         "success": True,

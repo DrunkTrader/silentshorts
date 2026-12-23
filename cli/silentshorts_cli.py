@@ -4,11 +4,7 @@ Zero dependencies by design so `uvx silentshorts` and `pipx run silentshorts`
 start instantly. Talks to the same REST API the dashboard and the MCP server
 use; nothing here can drift from what the app actually does.
 
-Auth and target come from the environment:
-  SILENTSHORTS_API_KEY  osk_... key from the account page (cloud only)
-  SILENTSHORTS_API_URL  defaults to https://api.drunktrader.dev; set to
-                      http://localhost:8000 for a self-hosted instance,
-                      where no key is needed.
+SILENTSHORTS_API_URL points it at a server, default http://localhost:8000.
 """
 
 import argparse
@@ -19,7 +15,7 @@ import time
 import urllib.error
 import urllib.request
 
-DEFAULT_API = "https://api.drunktrader.dev"
+DEFAULT_API = "http://localhost:8000"
 POLL_SECONDS = 10
 
 
@@ -29,9 +25,6 @@ def _base():
 
 def _request(method, path, body=None):
     headers = {"Accept": "application/json"}
-    key = os.environ.get("SILENTSHORTS_API_KEY")
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
     data = None
     if body is not None:
         data = json.dumps(body).encode()
@@ -154,41 +147,6 @@ def cmd_clips(args):
     _print_clips(payload.get("result"))
 
 
-def cmd_quota(args):
-    status, payload = _request("GET", "/api/me")
-    # 401 anonymous, 404 self-host (the cloud router is not mounted): neither
-    # is an error, there is simply no minute quota to report.
-    if status in (401, 404):
-        print("no cloud account in play: self-hosted or anonymous, no minute quota")
-        return
-    if status >= 400:
-        _die(status, payload)
-    if args.json:
-        print(json.dumps(payload))
-        return
-    print(f"plan: {payload.get('plan')}")
-    print(f"minutes: {payload.get('minutes')}")
-    print(f"entitled: {payload.get('entitled')}")
-
-
-def cmd_publish(args):
-    body = {
-        "job_id": args.job_id,
-        "clip_index": args.clip_index,
-        "platforms": [p.strip() for p in args.platforms.split(",") if p.strip()],
-    }
-    if args.title:
-        body["title"] = args.title
-    if args.schedule:
-        body["scheduled_date"] = args.schedule
-    if args.timezone:
-        body["timezone"] = args.timezone
-    status, payload = _request("POST", "/api/social/post", body)
-    if status >= 400:
-        _die(status, payload)
-    print(json.dumps(payload) if args.json else f"publishing: {payload}")
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="silentshorts",
@@ -214,18 +172,6 @@ def main(argv=None):
     p = sub.add_parser("clips", help="list finished clips with links")
     p.add_argument("job_id")
     p.set_defaults(func=cmd_clips)
-
-    p = sub.add_parser("quota", help="plan and remaining minutes")
-    p.set_defaults(func=cmd_quota)
-
-    p = sub.add_parser("publish", help="post or schedule one clip to social platforms")
-    p.add_argument("job_id")
-    p.add_argument("clip_index", type=int)
-    p.add_argument("--platforms", required=True, help="comma list: tiktok,instagram,youtube")
-    p.add_argument("--title")
-    p.add_argument("--schedule", help="ISO datetime for scheduled posting")
-    p.add_argument("--timezone", help="IANA timezone for --schedule")
-    p.set_defaults(func=cmd_publish)
 
     args = parser.parse_args(argv)
     args.func(args)

@@ -61,8 +61,7 @@ def job(tmp_path, monkeypatch):
 
     app_module.jobs[JOB_ID] = {
         "status": "completed", "logs": [],
-        "result": {"clips": [dict(clip)], "cost_analysis": {}},
-        "user_id": None, "watermark": False,
+        "result": {"clips": [dict(clip)], "cost_analysis": {}}
     }
     try:
         yield {"dir": job_dir, "meta_path": job_dir / "mytitle_metadata.json"}
