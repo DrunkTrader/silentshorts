@@ -49,6 +49,15 @@ def test_a_request_counts_as_use(quiet, monkeypatch):
     assert seen == [False, idle.should_restart(False)]   # health checks do not count
 
 
+def test_an_open_page_that_only_polls_does_not_count(quiet):
+    async def app(scope, receive, send):
+        return None
+
+    before = idle._last_use
+    asyncio.run(idle.Activity(app)({"type": "http", "path": "/api/jobs/active"}, None, None))
+    assert idle._last_use == before
+
+
 def test_watch_stops_the_process_once(quiet, monkeypatch):
     killed = []
 

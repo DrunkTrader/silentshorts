@@ -392,6 +392,49 @@ def working() -> bool:
                           or any(state_of(r) == "uploading" for r in _bot.data["clips"].values()))
 
 
+def job_origin(job_id: str) -> str:
+    """Where a job was started: "drive", "telegram" or "web"."""
+    if running():
+        if (_bot.data["queue"].get("drive_run") or {}).get("job_id") == job_id:
+            return "drive"
+        if any(job_id in ids for ids in _bot.jobs.values()):
+            return "telegram"
+    return "web"
+
+
+def background(active: set) -> dict:
+    """The bot's work that is not one of the ``active`` jobs: the Drive video being
+    copied, the ones that wait, and the uploads to YouTube."""
+    out = {"drive": None, "waiting": [], "uploads": []}
+    if not running():
+        return out
+    run = _bot.data["queue"].get("drive_run") or {}
+    if run and run.get("job_id") not in active:
+        out["drive"] = {"name": run["name"], "step": "saving" if run.get("job_id") else "fetching",
+                        "error": _drive.get("error")}
+    asked = _bot.data["queue"].get("drive_asked") or []
+    known = {a["file_id"] for a in asked} | {run.get("file_id")}
+    # In automatic mode every video in the folder gets its turn, asked for or not:
+    # only moving it out of the folder takes it out of the line.
+    automatic = {f["file_id"] for f in _bot.drive_waiting}
+    out["waiting"] = [{"file_id": a["file_id"], "name": a["name"], "can_cancel": a["file_id"] not in automatic}
+                      for a in asked] + [
+        {**f, "can_cancel": False} for f in _bot.drive_waiting if f["file_id"] not in known]
+    out["uploads"] = [r.get("title") for r in _bot.data["clips"].values() if state_of(r) == "uploading"]
+    return out
+
+
+def forget_asked(file_id: str) -> bool:
+    """Drop a Drive video someone asked for; False when it is not waiting."""
+    asked = _bot.data["queue"].get("drive_asked") or [] if running() else []
+    left = [a for a in asked if a["file_id"] != file_id]
+    if len(left) == len(asked):
+        return False
+    _bot.data["queue"]["drive_asked"] = left
+    _bot._save()
+    return True
+
+
 def _need_bot(bot=None):
     """``bot`` when the caller is the bot itself, else the registered one."""
     bot = bot or _bot

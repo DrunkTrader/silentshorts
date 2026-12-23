@@ -1716,6 +1716,11 @@ def enqueue_output(out, job_id):
                     # Internal marker: the job's CPU time (main.py, at exit).
                     print(f"📊 [job-cpu] {job_id} {decoded_line[8:]}")
                     continue
+                if decoded_line.startswith("DOWNLOAD="):
+                    if job_id in jobs:
+                        with suppress(ValueError):
+                            jobs[job_id]['download'] = {**json.loads(decoded_line[9:]), "at": time.time()}
+                    continue
                 if decoded_line.startswith(("PROXY_BYTES=", "PROXY_ROUTE=")):
                     continue  # internal markers of the downloader
                 print(f"📝 [Job Output] {decoded_line}")
@@ -2210,6 +2215,8 @@ async def get_status(job_id: str, request: Request):
         "queue": queue_snapshot(job_id),
         # Set when only part of the source was clipped (a chosen range).
         "partial": job.get('partial'),
+        # How far the download of a link is, with "at" = when that was, or None.
+        "download": job.get('download'),
     }
 
 

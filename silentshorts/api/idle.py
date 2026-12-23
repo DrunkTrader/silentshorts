@@ -14,6 +14,9 @@ import signal
 import time
 
 CHECK_SECONDS = 60
+# Asked again and again without anyone using the app: health checks, and the
+# running panel of a page left open.
+NOT_USE = ("/health", "/api/jobs/active")
 
 _last_use = time.monotonic()
 
@@ -27,7 +30,7 @@ class Activity:
         Activity.current = self
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["path"] == "/health":
+        if scope["type"] != "http" or scope["path"] in NOT_USE:
             return await self.app(scope, receive, send)
         global _last_use
         self.open += 1

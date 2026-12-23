@@ -8,6 +8,7 @@ import ResultCard from './components/ResultCard';
 import ProcessingAnimation from './components/ProcessingAnimation';
 import StatusChip from './components/StatusChip';
 import JobTimeline from './components/JobTimeline';
+import JobsPanel from './components/JobsPanel';
 import Skeleton from './components/ui/Skeleton';
 import { deriveStage } from './lib/jobStage';
 import ClipEditor from './components/ClipEditor';
@@ -368,10 +369,12 @@ function App() {
 
   useEffect(() => {
     let interval;
+    let live = true;
     if (status === 'processing' && jobId) {
       interval = setInterval(async () => {
         try {
           const data = await pollJob(jobId);
+          if (!live) return; // another job was opened while this answer was on its way
           console.log("Job status:", data);
 
           // Update results if available (real-time)
@@ -408,7 +411,7 @@ function App() {
         }
       }, 2000);
     }
-    return () => clearInterval(interval);
+    return () => { live = false; clearInterval(interval); };
   }, [status, jobId]);
 
   // A server running the moment picker on a local LLM (LLM_BASE_URL) needs no
@@ -528,6 +531,19 @@ function App() {
     localStorage.removeItem(SESSION_KEY);
   };
 
+  // Show a job of the running panel in the workspace; polling fills it in.
+  const openJob = (id) => {
+    handleReset();
+    setActiveTab('dashboard');
+    setEditingClip(null);
+    setReframingClip(null);
+    lastRequestRef.current = null;
+    setProcessingMedia({ type: 'server', payload: `/api/source/${id}` });
+    setJobId(id);
+    setServerStatus('queued');
+    setStatus('processing');
+  };
+
   // --- UI Components ---
 
   // One nav definition drives the desktop rail and the phone's bottom tab bar.
@@ -621,6 +637,7 @@ function App() {
         Skip to create
       </button>
       {Sidebar()}
+      <JobsPanel openJobId={status === 'idle' ? null : jobId} onOpen={openJob} />
 
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden relative">
         {/* Top Header */}
