@@ -32,7 +32,7 @@ def folder() -> str:
 
 
 def view(item) -> dict:
-    return {k: item.get(k) for k in ("id", "name", "duration", "created")}
+    return {k: item.get(k) for k in ("id", "name", "duration", "created", "gain_db")}
 
 
 def tracks() -> list:

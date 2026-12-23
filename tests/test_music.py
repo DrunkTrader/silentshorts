@@ -152,7 +152,7 @@ def test_library(web, media):
     assert song["name"] == "My song" and song["duration"] == pytest.approx(2, abs=0.2)
     assert [t["id"] for t in web.get("/api/music").json()["items"]] == [song["id"]]
     assert web.get(f"/api/music/{song['id']}/audio").content[4:8] == b"ftyp"
-    assert "path" not in song and "gain_db" not in song
+    assert "path" not in song and isinstance(song["gain_db"], float)
     assert web.delete(f"/api/music/{song['id']}").status_code == 200
     assert web.get(f"/api/music/{song['id']}/audio").status_code == 404
     assert os.listdir(clip_music.folder()) == ["index.json"]

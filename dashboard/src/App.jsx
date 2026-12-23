@@ -6,6 +6,8 @@ import GoogleAccounts from './components/GoogleAccounts';
 import YoutubeCookies from './components/YoutubeCookies';
 import McpConnectCard from './components/McpConnectCard';
 import ResultCard from './components/ResultCard';
+import MusicModal from './components/MusicModal';
+import { musicFields, stripMusicFromUrl } from './lib/music';
 import ProcessingAnimation from './components/ProcessingAnimation';
 import StatusChip from './components/StatusChip';
 import JobTimeline from './components/JobTimeline';
@@ -194,6 +196,7 @@ function App() {
   // Clip editor overlay: index of the clip being edited, or null.
   const [editingClip, setEditingClip] = useState(null);
   const [reframingClip, setReframingClip] = useState(null);
+  const [musicClip, setMusicClip] = useState(null); // {index, file, unsaved}
 
   // Silent-success "saved" states for the settings key inputs (docs/design.md: no alert popups)
   const [elevenLabsSaved, setElevenLabsSaved] = useState(false);
@@ -227,7 +230,24 @@ function App() {
         start: data.start,
         end: data.end,
         recipe: data.recipe,
+        cardKey: undefined,
       };
+      return { ...prev, clips };
+    });
+  };
+
+  // Music changes the file but not the picture: the card keeps its key, so it
+  // stays mounted and adopts the new file.
+  const handleClipMusic = (index, data) => {
+    setResults((prev) => {
+      if (!prev?.clips?.[index]) return prev;
+      const clips = prev.clips.slice();
+      const clip = { ...clips[index] };
+      clip.cardKey = clip.cardKey || stripMusicFromUrl(clip.video_url);
+      clip.video_url = data.new_video_url;
+      if (data.music) clip.music = data.music;
+      else delete clip.music;
+      clips[index] = clip;
       return { ...prev, clips };
     });
   };
@@ -480,6 +500,7 @@ function App() {
         // The stretch to clip (seconds); absent = from the start / to the end.
         source_start: data.sourceStart ?? null,
         source_end: data.sourceEnd ?? null,
+        ...musicFields(data),
       };
 
       if (data.type === 'url') {
@@ -957,7 +978,7 @@ function App() {
                     <div className={`grid gap-4 pb-10 ${status === 'complete' ? 'grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))]' : 'grid-cols-1'}`}>
                       {rankedClips.map(({ clip, index: i }) => (
                         <ResultCard
-                          key={`${jobId}-${i}-${clip.video_url || ''}`}
+                          key={`${jobId}-${i}-${clip.cardKey || stripMusicFromUrl(clip.video_url)}`}
                           clip={clip}
                           index={i}
                           jobId={jobId}
@@ -968,6 +989,7 @@ function App() {
                           onPlay={handleClipPlay}
                           onPause={handleClipPause}
                           onBulkSubtitle={handleBulkSubtitles}
+                          onMusic={setMusicClip}
                           clipCount={results.clips.length}
                           bulkProgress={bulkSub}
                         />
@@ -1086,6 +1108,17 @@ function App() {
         </Modal>
       )}
 
+      {musicClip !== null && results?.clips?.[musicClip.index] && (
+        <MusicModal
+          jobId={jobId}
+          index={musicClip.index}
+          file={musicClip.file}
+          unsavedPreview={musicClip.unsaved}
+          clips={results.clips}
+          onApplied={handleClipMusic}
+          onClose={() => setMusicClip(null)}
+        />
+      )}
       {editingClip !== null && results?.clips?.[editingClip] && (
         <ClipEditor
           jobId={jobId}

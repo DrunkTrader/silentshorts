@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Download, AlertCircle, Loader2, Copy, Check, Wand2, Type, Languages, FileText, Scissors, Crosshair, TrendingUp } from 'lucide-react';
+import { Download, AlertCircle, Loader2, Copy, Check, Wand2, Type, Languages, FileText, Scissors, Crosshair, TrendingUp, Music } from 'lucide-react';
 import { getApiUrl } from '../config';
 import { apiFetch } from '../lib/api';
 import SubtitleModal from './SubtitleModal';
@@ -8,6 +8,7 @@ import TranslateModal from './TranslateModal';
 import ClipCard from './ClipCard';
 import Modal from './ui/Modal';
 import { renderInBrowser } from '../lib/renderInBrowser';
+import { hasServerLayers, stripBurns, stripMusic } from '../lib/music';
 
 const QUIET_BTN = 'group flex flex-col items-center justify-center gap-1 py-2.5 sm:py-2 px-1 rounded-input border border-rule hover:bg-paper3 text-xs lowercase text-ink2 whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed';
 
@@ -27,7 +28,7 @@ function formatDuration(clip) {
     return `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
 }
 
-export default function ResultCard({ clip, index, jobId, geminiApiKey, elevenLabsKey, onPlay, onPause, onBulkSubtitle, clipCount, bulkProgress, onEditClip, onReframeClip }) {
+export default function ResultCard({ clip, index, jobId, geminiApiKey, elevenLabsKey, onPlay, onPause, onBulkSubtitle, clipCount, bulkProgress, onEditClip, onReframeClip, onMusic }) {
     const isCard = !!clip.layout_ranges?.some((r) => r.layout === 'tweet_card');
     // The "why" line is clamped to two lines so cards in a row stay level;
     // when it overflows, a hover (desktop) or tap (touch) shows the whole
@@ -46,15 +47,10 @@ export default function ResultCard({ clip, index, jobId, geminiApiKey, elevenLab
     const [showDescModal, setShowDescModal] = useState(false);
     const [showSubtitleModal, setShowSubtitleModal] = useState(false);
     const videoRef = React.useRef(null);
-    // Pristine base clip (no burned subtitles/hook), stable regardless of how
+    // Pristine base clip (no burned subtitles/hook/music), stable regardless of how
     // clip.video_url mutates after server edits. Used as the compositing base
     // for the Remotion preview so it never stacks subtitles over an already-
     // subtitled file (double-subtitle bug).
-    const stripBurns = (filename) => {
-        let f = filename || '', prev;
-        do { prev = f; f = f.replace(/^subtitled_\d+_/, '').replace(/^hooked_\d+_/, '').replace(/^hook_/, ''); } while (f !== prev);
-        return f;
-    };
     const originalVideoUrl = getApiUrl((clip.video_url || '').replace(/[^/]+$/, stripBurns((clip.video_url || '').split('/').pop())));
     const [currentVideoUrl, setCurrentVideoUrl] = useState(getApiUrl(clip.video_url));
 
@@ -116,9 +112,17 @@ export default function ResultCard({ clip, index, jobId, geminiApiKey, elevenLab
         const serverUrl = getApiUrl(clip.video_url);
         const serverName = (clip.video_url || '').split('/').pop();
         if (serverName && serverName !== serverVideoFile) {
+            // Only the music changed: the browser-only layers still belong on top.
+            const musicOnly = stripMusic(serverName) === stripMusic(serverVideoFile);
             setServerVideoFile(serverName);
             setCurrentVideoUrl(serverUrl);
             if (videoRef.current) videoRef.current.load();
+            const { subtitles, hook, effects } = activeLayers;
+            if (musicOnly && (subtitles || hook || effects)) {
+                renderInBrowser({ videoUrl: serverUrl, durationInSeconds: clipDuration, subtitles, hook, effects })
+                    .then(setCurrentVideoUrl)
+                    .catch((e) => setEditError(e.message));
+            }
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [clip.video_url]);
@@ -152,10 +156,10 @@ export default function ResultCard({ clip, index, jobId, geminiApiKey, elevenLab
     // Accumulate Remotion layers across operations.
     const [activeLayers, setActiveLayers] = useState({ subtitles: null, hook: null, effects: null });
 
-    // True when the current server file already carries burned-in content.
+    // True when the current server file already carries burned-in content or music.
     // Browser (Remotion) renders compose over the ORIGINAL clip, so using them
     // here would silently drop those burns — chain via server FFmpeg instead.
-    const hasServerBurns = /(^|_)(subtitled|hook|hooked)_/.test(serverVideoFile || '');
+    const hasServerBurns = hasServerLayers(serverVideoFile);
 
     // The hook currently burned into the server file (auto-hook or a manual
     // one). /api/hook REPLACES it; tracked locally so the modal stays honest
@@ -172,6 +176,15 @@ export default function ResultCard({ clip, index, jobId, geminiApiKey, elevenLab
             })
             .catch(() => {});
     }, [jobId, index]);
+
+    // Show a new server file with the browser-only layers that still belong on top.
+    const showServerFile = async (url, layers) => {
+        setActiveLayers(layers);
+        const { subtitles, hook, effects } = layers;
+        setCurrentVideoUrl(subtitles || hook || effects
+            ? await renderInBrowser({ videoUrl: url, durationInSeconds: clipDuration, subtitles, hook, effects })
+            : url);
+    };
 
     const handleAutoEdit = async () => {
         setIsEditing(true);
@@ -239,8 +252,8 @@ export default function ResultCard({ clip, index, jobId, geminiApiKey, elevenLab
 
             const data = await res.json();
             if (data.new_video_url) {
-                setCurrentVideoUrl(getApiUrl(data.new_video_url));
                 setServerVideoFile(data.new_video_url.split('/').pop());
+                await showServerFile(getApiUrl(data.new_video_url), { ...activeLayers, effects: null });
                 if (videoRef.current) {
                     videoRef.current.load();
                 }
@@ -430,7 +443,7 @@ export default function ResultCard({ clip, index, jobId, geminiApiKey, elevenLab
             if (!res.ok) throw new Error(await res.text());
             const data = await res.json();
             if (data.new_video_url) {
-                setCurrentVideoUrl(getApiUrl(data.new_video_url));
+                await showServerFile(getApiUrl(data.new_video_url), { ...activeLayers, hook: null });
                 setServerVideoFile(data.new_video_url.split('/').pop());
                 setBurnedHook(data.burned_hook?.text ?? payload.text ?? null);
                 if (videoRef.current) videoRef.current.load();
@@ -462,7 +475,7 @@ export default function ResultCard({ clip, index, jobId, geminiApiKey, elevenLab
             if (!res.ok) throw new Error(await res.text());
             const data = await res.json();
             if (data.new_video_url) {
-                setCurrentVideoUrl(getApiUrl(data.new_video_url));
+                await showServerFile(getApiUrl(data.new_video_url), { ...activeLayers, hook: null });
                 setServerVideoFile(data.new_video_url.split('/').pop());
                 setBurnedHook(null);
                 if (videoRef.current) videoRef.current.load();
@@ -523,8 +536,8 @@ export default function ResultCard({ clip, index, jobId, geminiApiKey, elevenLab
             const data = await res.json();
             console.log('[Translate] Success response:', data);
             if (data.new_video_url) {
-                setCurrentVideoUrl(getApiUrl(data.new_video_url));
                 setServerVideoFile(data.new_video_url.split('/').pop());
+                await showServerFile(getApiUrl(data.new_video_url), activeLayers);
                 if (videoRef.current) {
                     videoRef.current.load();
                 }
@@ -755,6 +768,19 @@ export default function ResultCard({ clip, index, jobId, geminiApiKey, elevenLab
                     >
                         {isTranslating ? <Loader2 size={16} className="animate-spin text-brass shrink-0" /> : <Languages size={16} className="text-muted group-hover:text-brass transition-colors shrink-0" />}
                         {isTranslating ? 'translating…' : 'dub voice'}
+                    </button>
+
+                    <button
+                        onClick={() => {
+                            videoRef.current?.pause();
+                            onMusic({ index, file: serverVideoFile, unsaved: currentVideoUrl.startsWith('blob:') });
+                        }}
+                        title={clip.music ? `${clip.music.name}, ${clip.music.volume}%` : undefined}
+                        className={`${QUIET_BTN} min-w-0`}
+                    >
+                        <Music size={16} className="text-muted group-hover:text-brass transition-colors shrink-0" />
+                        {clip.music ? `music ${clip.music.volume}%` : 'music'}
+                        {clip.music && <span className="max-w-full truncate px-1 text-[11px] leading-tight text-muted normal-case">{clip.music.name}</span>}
                     </button>
 
                     <button

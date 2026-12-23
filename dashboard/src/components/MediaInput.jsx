@@ -5,6 +5,9 @@ import Button from './ui/Button';
 import Card from './ui/Card';
 import Chip from './ui/Chip';
 import TweetCardProfile from './TweetCardProfile';
+import MusicPicker from './MusicPicker';
+import { clampVolume, DEFAULT_VOLUME } from '../lib/music';
+import { useMusicLibrary } from '../lib/useMusicLibrary';
 
 const SUPPORTED_PLATFORMS = [
     'YouTube', 'Vimeo', 'TikTok', 'X / Twitter', 'Twitch', 'Kick',
@@ -91,6 +94,15 @@ export default function MediaInput({ onProcess, urlEnabled }) {
     const [layout, setLayout] = useState(() => {
         try { return localStorage.getItem('os_layout') || 'auto'; } catch { return 'auto'; }
     });
+    // Background music: the last track and percentage, like the options above.
+    const library = useMusicLibrary();
+    const [musicId, setMusicId] = useState(() => store.get('os_music_id', ''));
+    const [musicVolume, setMusicVolume] = useState(() => clampVolume(store.get('os_music_volume', DEFAULT_VOLUME)));
+    // Only a track the server still lists is chosen.
+    const chosenMusic = library.tracks?.some((t) => t.id === musicId) ? musicId : '';
+    useEffect(() => {
+        if (library.tracks && musicId && !chosenMusic) setMusicId('');
+    }, [library.tracks, musicId, chosenMusic]);
     const infoRef = useRef(null);
 
     // Advanced options persist as they change, not only on submit.
@@ -101,7 +113,9 @@ export default function MediaInput({ onProcess, urlEnabled }) {
         store.set('os_layout', layout);
         store.set('os_auto_hook', autoHook ? '1' : '0');
         store.set('os_auto_hook_style_v2', autoHookStyle);
-    }, [targetClips, clipMinSeconds, clipMaxSeconds, layout, autoHook, autoHookStyle]);
+        store.set('os_music_id', musicId);
+        store.set('os_music_volume', String(musicVolume));
+    }, [targetClips, clipMinSeconds, clipMaxSeconds, layout, autoHook, autoHookStyle, musicId, musicVolume]);
 
     // Close the compatibility popover on any outside click.
     useEffect(() => {
@@ -159,6 +173,8 @@ export default function MediaInput({ onProcess, urlEnabled }) {
             layout,
             sourceStart,
             sourceEnd,
+            musicId: chosenMusic,
+            musicVolume,
         };
         if (mode === 'url' && url) {
             onProcess({ type: 'url', payload: url.trim(), acknowledged: true, outputFormat, ...advanced });
@@ -181,7 +197,7 @@ export default function MediaInput({ onProcess, urlEnabled }) {
 
     const fmtSize = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
     const empty = mode === 'url' && !url.trim();
-    const advancedSet = targetClips || clipMinSeconds || clipMaxSeconds || !autoHook || layout !== 'auto' || rangeStart || rangeEnd;
+    const advancedSet = targetClips || clipMinSeconds || clipMaxSeconds || !autoHook || layout !== 'auto' || chosenMusic || rangeStart || rangeEnd;
 
     return (
         <Card
@@ -435,6 +451,17 @@ export default function MediaInput({ onProcess, urlEnabled }) {
                                         afterwards with its hook button.
                                     </p>
                                 )}
+                            </div>
+                            <div className="col-span-1 sm:col-span-3 min-w-0 pt-3 sm:pt-2 border-t border-rule">
+                                <p className="text-xs text-ink2 mb-2" aria-hidden="true">Background music</p>
+                                <MusicPicker
+                                    compact
+                                    library={library}
+                                    value={chosenMusic}
+                                    onChange={setMusicId}
+                                    volume={musicVolume}
+                                    onVolume={setMusicVolume}
+                                />
                             </div>
                         </div>
                     )}
