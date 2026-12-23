@@ -2545,7 +2545,7 @@ app.include_router(_jobs.router)
 def mount_dashboard(app, dist):
     """Serve the built dashboard (``npm run build``) at /, so one process is the
     whole app. Without a build the API runs alone and Vite serves the page."""
-    if not os.path.isfile(os.path.join(dist, "index.html")):
+    if os.environ.get("DASHBOARD", "1").strip() == "0" or not os.path.isfile(os.path.join(dist, "index.html")):
         return
 
     class Dashboard(StaticFiles):
