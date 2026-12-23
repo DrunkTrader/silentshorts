@@ -595,6 +595,7 @@ async def handle_message(msg, tool_caller) -> Optional[dict]:
 # --------------------------------------------------------------------------- #
 # Transport endpoints
 # --------------------------------------------------------------------------- #
+@router.post("/mcp/", include_in_schema=False)
 @router.post("/mcp")
 async def mcp_endpoint(request: Request):
     try:

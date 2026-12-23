@@ -2619,7 +2619,8 @@ async def run_from_env(is_active: Callable[[], bool] = lambda: True, env=None):
 def queue_only(env) -> bool:
     """True when the publish queue should run without Telegram: no bot to own it,
     and an upload webhook for the scheduler to send clips to."""
-    bot = env.get("TELEGRAM_INTAKE_TOKEN") and features.enabled("telegram")
+    bot = (env.get("TELEGRAM_INTAKE_TOKEN") and features.enabled("telegram")
+           and _parse_ids(env.get("TELEGRAM_ALLOWED_CHAT_IDS", "")))   # without one the bot stays off
     return (not bot and features.enabled("youtube_upload")
             and bool(env.get("N8N_UPLOAD_WEBHOOK_URL")) and bool(env.get("N8N_WEBHOOK_SECRET")))
 

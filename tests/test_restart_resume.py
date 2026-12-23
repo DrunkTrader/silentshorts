@@ -66,6 +66,38 @@ def test_resumed_job_keeps_its_cut(out):
     assert env["MAX_SOURCE_MINUTES"] == "5.5000" and env["SOURCE_START_SECONDS"] == "130.000"
 
 
+def test_resumed_job_keeps_its_layout_and_never_a_request_key(out, monkeypatch):
+    monkeypatch.setenv("WHISPER_MODEL", "small")
+    options = app_module._job_options({"TWEET_CARD": "1", "AUTO_HOOK": "1", "WHISPER_MODEL": "small",
+                                       "GEMINI_API_KEY": "k", "TWITCH_CLIENT_SECRET": "s"})
+    assert options == {"TWEET_CARD": "1", "AUTO_HOOK": "1"}
+    (out / JOB).mkdir()
+    app_module._write_resume_manifest(JOB, ["python"], options=options)
+    app_module._resume_interrupted_jobs()
+    env = app_module.jobs[JOB]["env"]
+    assert env["TWEET_CARD"] == "1" and env["AUTO_HOOK"] == "1" and env["WHISPER_MODEL"] == "small"
+
+
+def test_no_job_starts_while_the_server_stops(out, monkeypatch):
+    monkeypatch.setattr(app_module, "_stopping", True)
+    monkeypatch.setattr(app_module, "_admitting", set())
+    started = []
+
+    async def wrapper(job_id):
+        started.append(job_id)
+    monkeypatch.setattr(app_module, "run_job_wrapper", wrapper)
+    d = _manifest(out, JOB)
+
+    async def go():
+        monkeypatch.setattr(app_module, "concurrency_semaphore", asyncio.Semaphore(1))
+        app_module.job_queue.put_nowait(JOB)
+        worker = asyncio.create_task(app_module.process_queue())
+        await asyncio.sleep(0.05)
+        worker.cancel()
+    asyncio.run(go())
+    assert started == [] and (d / app_module._RESUME_FILE).exists()
+
+
 def test_job_already_held_is_not_queued_twice(out):
     d = _manifest(out, JOB)
     app_module.jobs[JOB] = {"status": "processing", "logs": []}

@@ -263,7 +263,7 @@ private anyway). Times are in `TELEGRAM_TIMEZONE`.
   upload has run (uploaded or failed, scheduled or ⏫ Upload now). If the keep
   call fails the clip is still scheduled and the confirmation says "could not
   protect the file from cleanup; it may be deleted after 24 h". What a keep
-  does to the job directory: `docs/architecture/jobs-and-deploys.md`.
+  does to the job directory: `docs/architecture/jobs.md`.
 
 The webhook contract a receiver must implement:
 

@@ -41,6 +41,9 @@ TELEGRAM_TIMEZONE=UTC
 YOUTUBE_DEFAULT_PRIVACY=private
 ```
 
+If the API does not run on port 8000, also set `PORT=<its port>`: the queue reads
+each clip from the API on that port.
+
 Restart the API. `curl http://127.0.0.1:8000/api/publish-queue` must answer with
 `"items"`, not `bot not running`. A Telegram bot is not needed. If you have one,
 it keeps working and shows the same queue.

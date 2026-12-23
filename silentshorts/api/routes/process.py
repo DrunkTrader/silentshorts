@@ -364,7 +364,8 @@ async def process_endpoint(
     # mid-job. No secrets — the env is rebuilt from os.environ on resume.
     core._write_resume_manifest(job_id, cmd, webhook_url=webhook_url,
                                 webhook_secret=webhook_secret,
-                                base_url=api_base, partial=partial)
+                                base_url=api_base, partial=partial,
+                                options=core._job_options(env))
     core._enqueue_job(job_id)
 
     return {"job_id": job_id, "status": "queued", "partial": partial}

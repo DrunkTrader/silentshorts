@@ -26,7 +26,7 @@ dashboard directly on Linux (including aarch64) and on Windows.
    Tweet Card layout: `cd remotion && npm ci`. The first card also downloads a
    headless Chrome (about 100 MB). Keep Node on the `PATH` of the API process.
 4. Build the page once: `cd dashboard && npm run build`.
-5. Run from the repo root: `uvicorn silentshorts.api.app:app --host 127.0.0.1 --port 8000`,
+5. Run from the repo root: `uvicorn silentshorts.api.app:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 15`,
    then open `http://localhost:8000`. The API serves the page too.
 
 On a server, reach it from your laptop with

@@ -34,3 +34,13 @@ def test_without_a_build_the_api_runs_alone(tmp_path):
     c = _app(tmp_path / "none")
     assert c.get("/").status_code == 404
     assert c.get("/api/config").status_code == 200
+
+
+def test_the_mcp_address_works_with_a_trailing_slash():
+    """The mount at / would otherwise answer it with a 405."""
+    from silentshorts.api.mcp_server import router
+    app = FastAPI()
+    app.include_router(router)
+    call = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    for path in ("/mcp", "/mcp/"):
+        assert TestClient(app).post(path, json=call, follow_redirects=False).status_code == 200

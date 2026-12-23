@@ -17,7 +17,7 @@ npm run build                    # production build (CI runs this)
 npm run lint                     # ESLint, --max-warnings 0
 
 pip install -r requirements.txt
-uvicorn silentshorts.api.app:app --host 127.0.0.1 --port 8000   # from the repo root; the API has no login
+uvicorn silentshorts.api.app:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 15   # from the repo root; no login
 pytest tests/ -v                 # CI runs this without the heavy ML stack
 pytest tests/test_clip_floor.py -v               # one file (add -k <name> for one test)
 

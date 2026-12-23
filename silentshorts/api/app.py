@@ -73,6 +73,12 @@ CHILD_ENV_DENYLIST = frozenset({
     "N8N_WEBHOOK_SECRET",
     "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
     "ELEVENLABS_API_KEY",
+    # No longer read by the app, but an older .env may still hold them.
+    "DATABASE_URL", "POSTGRES_PASSWORD", "JWT_SECRET",
+    "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET",
+    "SMTP_USER", "SMTP_PASSWORD", "GOOGLE_CLIENT_SECRET", "AGENTLEDGER_API_KEY",
+    "MANAGED_UPLOAD_POST_API_KEY", "MANAGED_GEMINI_API_KEY", "UPLOAD_POST_API_KEY",
+    "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "OPENPANEL_CLIENT_SECRET",
 })
 
 
@@ -775,8 +781,19 @@ def _flag_stop_signals():
             return
 
 
+# Keys a caller sent with the request: never written to disk.
+_REQUEST_SECRETS = frozenset({"GEMINI_API_KEY", "TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET"})
+
+
+def _job_options(env):
+    """What this job set on top of the server's environment (layout, hook, card,
+    language...), so a resumed job renders the same thing."""
+    return {k: v for k, v in env.items()
+            if os.environ.get(k) != v and k not in _REQUEST_SECRETS}
+
+
 def _write_resume_manifest(job_id, cmd, webhook_url=None, webhook_secret=None,
-                           base_url=None, partial=None):
+                           base_url=None, partial=None, options=None):
     try:
         with open(_manifest_path(job_id), "w") as f:
             json.dump({
@@ -790,6 +807,7 @@ def _write_resume_manifest(job_id, cmd, webhook_url=None, webhook_secret=None,
                 # A resumed job downloads the source again, so the cut must
                 # travel with it.
                 "partial": partial,
+                "options": options or {},
             }, f)
     except Exception as e:
         print(f"⚠️ Could not write resume manifest for {job_id}: {e}")
@@ -848,8 +866,9 @@ def _resume_interrupted_jobs() -> None:
             _clear_resume_manifest(job_id)
             continue
 
-        # The manifest holds no secrets: the environment is rebuilt from ours.
-        env = child_env()
+        # The manifest holds no keys: the environment is rebuilt from ours, plus
+        # the choices made for this job.
+        env = {**child_env(), **(m.get("options") or {})}
         partial = m.get("partial")
         _apply_source_cut(env, partial)
         m["attempts"] = attempts
@@ -1213,7 +1232,7 @@ async def process_queue():
             await concurrency_semaphore.acquire()
             await _wait_for_gpu()
             _admitting.discard(job_id)
-            if _is_cancelled(job_id):
+            if _stopping or _is_cancelled(job_id):  # stopping: the manifest brings it back
                 concurrency_semaphore.release()
                 job_queue.task_done()
                 continue
@@ -1491,10 +1510,10 @@ async def lifespan(app: FastAPI):
     bot_task = None
     if os.environ.get("TELEGRAM_INTAKE_TOKEN") or os.environ.get("N8N_UPLOAD_WEBHOOK_URL"):
         from silentshorts.integrations import telegram_bot
-        if os.environ.get("TELEGRAM_INTAKE_TOKEN") and features.enabled("telegram"):
-            bot_task = asyncio.create_task(telegram_bot.run_from_env(is_active=lambda: not _stopping))
-        elif telegram_bot.queue_only(os.environ):
+        if telegram_bot.queue_only(os.environ):
             bot_task = asyncio.create_task(telegram_bot.run_queue_only(lambda: not _stopping))
+        elif os.environ.get("TELEGRAM_INTAKE_TOKEN") and features.enabled("telegram"):
+            bot_task = asyncio.create_task(telegram_bot.run_from_env(is_active=lambda: not _stopping))
     yield
     # Cleanup (optional: cancel worker)
     if bot_task:

@@ -134,7 +134,9 @@ def test_queue_only_needs_a_webhook_with_its_secret_and_no_bot(monkeypatch):
     for name in ("FEATURE_TELEGRAM", "FEATURE_YOUTUBE_UPLOAD", "DISABLED_FEATURES"):
         monkeypatch.delenv(name, raising=False)
     assert tb.queue_only(HOOKED)
-    assert not tb.queue_only({**HOOKED, "TELEGRAM_INTAKE_TOKEN": "t"})
+    bot = {"TELEGRAM_INTAKE_TOKEN": "t", "TELEGRAM_ALLOWED_CHAT_IDS": "42"}
+    assert not tb.queue_only({**HOOKED, **bot})
+    assert tb.queue_only({**HOOKED, "TELEGRAM_INTAKE_TOKEN": "t"})   # no allowlist: the bot is off
     assert not tb.queue_only({**HOOKED, "N8N_WEBHOOK_SECRET": ""})
     assert not tb.queue_only({})
     monkeypatch.setenv("FEATURE_TELEGRAM", "0")
@@ -177,7 +179,7 @@ def test_the_api_starts_the_queue_alone_only_without_a_bot(monkeypatch, tmp_path
     monkeypatch.setattr(app_module, "OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(app_module, "_stopping", False)
     monkeypatch.setattr(app_module, "_flag_stop_signals", lambda: None)
-    for name, value in {**HOOKED, "TELEGRAM_INTAKE_TOKEN": token, "FEATURE_TELEGRAM": "",
+    for name, value in {**HOOKED, "TELEGRAM_INTAKE_TOKEN": token, "TELEGRAM_ALLOWED_CHAT_IDS": "42", "FEATURE_TELEGRAM": "",
                         "FEATURE_YOUTUBE_UPLOAD": ""}.items():
         monkeypatch.setenv(name, value)
     calls = []

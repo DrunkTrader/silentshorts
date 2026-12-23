@@ -172,8 +172,8 @@ log line); it has no Cancel button. The Telegram bot has one.
 - Each job writes `.resume.json` in its folder when it is submitted and removes it
   at every terminal state. At startup `_resume_interrupted_jobs` queues every
   manifest it finds. Max 2 attempts, so a video that crashes the worker cannot
-  loop. The environment is rebuilt from the server's own: the manifest holds no
-  API keys.
+  loop. The environment is rebuilt from the server's own plus the job's options
+  (layout, hook, card, language): the manifest holds no API keys.
 - `_flag_stop_signals` sets `_stopping` before uvicorn handles SIGTERM/SIGINT.
   systemd signals the job processes at the same moment, and without the flag they
   would be recorded as failed and lose their manifest.
