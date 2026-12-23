@@ -29,7 +29,8 @@ def _own_page(request: Request) -> None:
     ours = {*LOCAL, urlsplit(os.environ.get("PUBLIC_API_URL", "")).hostname}
     origin = request.headers.get("origin")
     if request.url.hostname not in ours or (origin and urlsplit(origin).hostname not in ours):
-        raise HTTPException(status_code=403, detail="Open SilentShorts at http://localhost to change Google accounts.")
+        raise HTTPException(status_code=403,
+                            detail="Open SilentShorts at http://localhost to change accounts and sign-ins.")
 
 
 router = APIRouter(dependencies=[Depends(_own_page)])

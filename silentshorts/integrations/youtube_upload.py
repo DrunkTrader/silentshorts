@@ -90,12 +90,17 @@ def token_path(env=None) -> str:
 
 def save_token(data: dict, path: str) -> None:
     """Write the token file atomically, readable by its owner only."""
+    write_private(json.dumps(data), path)
+
+
+def write_private(text: str, path: str) -> None:
+    """Replace a file atomically with one only its owner can read."""
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, mode=0o700, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".youtube_token.")   # created 0600
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".private.")   # created 0600
     try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):

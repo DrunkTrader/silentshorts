@@ -33,6 +33,7 @@ from silentshorts.api import idle
 from silentshorts.api.media_files import is_servable
 from silentshorts import features
 from silentshorts.pipeline.jsonfile import write_json_atomic
+from silentshorts.integrations import youtube_cookies
 from silentshorts.paths import PROJECT_ROOT
 
 load_dotenv()
@@ -822,8 +823,10 @@ def _flag_stop_signals():
             return
 
 
-# Keys a caller sent with the request: never written to disk.
-_REQUEST_SECRETS = frozenset({"GEMINI_API_KEY", "TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET"})
+# Keys a caller sent with the request, and the YouTube cookies (which Settings can
+# change while a job is being submitted): never written to disk with a job.
+_REQUEST_SECRETS = frozenset({"GEMINI_API_KEY", "TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET",
+                              "YOUTUBE_COOKIES"})
 
 
 def _job_options(env):
@@ -1537,6 +1540,7 @@ async def _notify_job_webhook(job_id):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    youtube_cookies.load()  # before any job environment is built
     # Rehydrate finished jobs from disk before serving (survives restarts).
     _recover_jobs_from_disk()
     _resume_interrupted_jobs()
@@ -1780,6 +1784,7 @@ async def run_job(job_id, job_data):
 
     cmd = job_data['cmd']
     env = _child_env(_job_encode_env(job_data['env']))
+    youtube_cookies.refresh(env)
     output_dir = job_data['output_dir']
     if job_data.get('cancel_requested'):
         return  # cancelled between the dispatch and here: never started
@@ -2518,6 +2523,8 @@ from silentshorts.api.routes import publish_queue as _publish_queue  # noqa: E40
 app.include_router(_publish_queue.router)
 from silentshorts.api.routes import google as _google  # noqa: E402
 app.include_router(_google.router)
+from silentshorts.api.routes import youtube_cookies as _youtube_cookies  # noqa: E402
+app.include_router(_youtube_cookies.router)
 from silentshorts.api.routes import process as _process  # noqa: E402
 app.include_router(_process.router)
 from silentshorts.api.routes import tweet_card as _tweet_card  # noqa: E402
