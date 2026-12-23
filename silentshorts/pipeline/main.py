@@ -1210,7 +1210,8 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
         # Sound alone is small: only a caller that asks for a cap gets one.
         if _range_cap and (cap_minutes is not None or not audio_only) and ranges is None:
             _dur = info.get('duration')
-            ranged = not _dur or float(_dur) > max(3 * _range_cap, _range_cap + 2700)
+            # Sound alone is ~1 MB a minute: hours of it still come faster whole.
+            ranged = not _dur or float(_dur) > (10800 if audio_only else max(3 * _range_cap, _range_cap + 2700))
         # Once per download, and not on the per-GB proxy (that is paid bytes,
         # and it is the last resort anyway). Not for a ranged download either:
         # the early audio would be the whole source.
