@@ -223,6 +223,35 @@ def stage_text(head, status, logs, times, now, queued_at=None, seen=None) -> str
     return "\n".join(lines)
 
 
+STALLED_SECONDS = {"parts": 300}   # a video part arrives whole, after minutes on a slow line
+
+
+def download_line(d, now) -> str:
+    """How the download of a link is going, from /api/status ``download``; "" without one."""
+    if not isinstance(d, dict):
+        return ""
+    what, parts = d.get("what"), f"{d.get('have', 0)} of {d.get('of', 0)} video parts"
+    if d.get("done"):
+        return (f"⬇️ {parts if what == 'parts' else 'Audio' if what == 'audio' else 'Video'} downloaded in "
+                f"{fmt_duration(d.get('secs') or 0)}")
+    if d.get("asking"):
+        out = "⬇️ Asking the site for the video"
+    elif what == "parts":
+        out = f"⬇️ Downloading: {parts}"
+    else:
+        have, total = d.get("bytes") or 0, d.get("total")
+        size = f"{have * 100 // total}% of {total / 1e6:.0f} MB" if total else f"{have / 1e6:.0f} MB"
+        out = f"⬇️ Downloading {what}: {size}"
+        if d.get("speed"):
+            out += f", {d['speed'] / 1e6:.1f} MB/s"
+        if d.get("eta") is not None:
+            out += f", {fmt_duration(d['eta'])} left"
+    quiet = now - (d.get("at") or now)
+    if quiet > STALLED_SECONDS.get(what, 90):
+        out += f"\n⚠️ Nothing new for {fmt_duration(quiet)}: the site may be slow or blocking this server"
+    return out
+
+
 def parse_offset(text) -> Optional[str]:
     """Seconds as a short string (0 <= s <= MAX_OFFSET), else None."""
     try:
@@ -1645,11 +1674,17 @@ class IntakeBot:
                 seen.setdefault(cur, now)
                 text = stage_text(self._head(short, st, cur, body), st, logs,
                                   body.get("log_times"), now, queued_at, seen)
+                loading = st == "processing" and isinstance(body.get("download"), dict)
+                if loading and (line := download_line(body["download"], now)):
+                    text += "\n" + line
+                loading = loading and not body["download"].get("done")
                 moved = (st, cur) != key
                 key, interval = (st, cur), 15.0 if moved else min(60.0, interval * 1.5)
                 if st in ("queued", "processing"):
                     # Telegram refuses an edit that changes nothing.
-                    if text != last_text and (moved or now - last_edit >= 60):
+                    if loading:
+                        interval = 10.0   # a download changes faster than the other stages
+                    if text != last_text and (moved or now - last_edit >= (10 if loading else 60)):
                         msg_id = await self._edit(c, chat_id, msg_id, text, self.cancel_keyboard(job_id))
                         last_text, last_edit = text, now
                     continue
@@ -2170,7 +2205,7 @@ class IntakeBot:
     def job_priv(self, key):
         """The Telegram panel's privacy for the clip's job, or None when it has no panel."""
         raw = self.data["job_settings"].get(key.rsplit(":", 1)[0])
-        return clean_settings(raw)["priv"] if raw else None
+        return clean_settings(raw)["priv"] if raw and raw.get("priv") else None
 
     def when_error(self, when) -> Optional[str]:
         return check_when(when, self.now())

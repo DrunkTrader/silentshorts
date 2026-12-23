@@ -194,6 +194,9 @@ class DriveWatch:
             **(run.get("options") or self.bot.drive_job_options()), "upload_id": slot["upload_id"], "acknowledged": True})
         if status != 200 or not body.get("job_id"):
             raise VideoFailed(self.bot._detail(body))
+        options = run.get("options") or self.bot.drive_job_options()
+        if options.get("captions") == "false":   # for a later /cut: that clip has none either
+            self.bot.data["job_settings"][body["job_id"]] = {"cap": "off"}
         self._note(run, job_id=body["job_id"])
 
     async def _clips(self, c, run) -> list:

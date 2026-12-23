@@ -113,6 +113,17 @@ Job 06da17f5: picking moments
 Total 10:57
 ```
 
+While a link downloads, a last line says how far it is and is edited every 10 s:
+
+```
+⬇️ Downloading audio: 45% of 23 MB, 3.1 MB/s, 0:04 left
+⬇️ Downloading: 3 of 8 video parts
+```
+
+Most links download twice: the audio first, to pick the clips, then only the parts of
+the video those clips need. When nothing arrives for a while the line says so. The
+numbers come from `download` in `/api/status`.
+
 Stages follow the dashboard's rules (`dashboard/src/lib/jobStage.js`, kept in
 sync by a test): Transcribing covers download and speech recognition, Picking
 moments is scoring. A stage starts at the server time (`log_times` of

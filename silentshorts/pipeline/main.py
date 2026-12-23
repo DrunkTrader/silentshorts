@@ -1035,7 +1035,30 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
     # fragments/streams. Reported to app.py via the PROXY_BYTES= line below.
     _dl_bytes = {"total": 0, "partial": 0}
 
+    # What the API shows of the download (the Telegram job message): one
+    # DOWNLOAD={...} line at a time, never the log.
+    _what = "parts" if ranges is not None else "audio" if audio_only else "video"
+    _shown = {"at": 0.0, "parts": set()}
+
+    def _tell(every=0.0, **state):
+        now = time.monotonic()
+        if now - _shown["at"] >= every:
+            _shown["at"] = now
+            print("DOWNLOAD=" + json.dumps({"what": _what, **state}), flush=True)
+
+    def _tell_parts(**state):
+        _tell(have=len(_shown["parts"]), of=len(ranges), **state)
+
     def _progress_hook(d):
+        if ranges is not None:
+            if d.get('status') == 'finished':
+                _shown["parts"].add((d.get('info_dict') or {}).get('section_number'))
+                _tell_parts()
+        elif d.get('status') == 'downloading':
+            total = d.get('total_bytes') or d.get('total_bytes_estimate')
+            _tell(3.0, bytes=int(d.get('downloaded_bytes') or 0), total=int(total) if total else None,
+                  speed=int(d['speed']) if d.get('speed') else None,
+                  eta=int(d['eta']) if d.get('eta') is not None else None)
         if d.get('status') == 'downloading':
             # Bytes of a fragment still in flight: a failed attempt has
             # already paid for these even though 'finished' never fires.
@@ -1132,6 +1155,7 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
                 pause = random.uniform(5, 15)
                 print(f"⏳ {len(todo)} piece(s) missing: retrying them in {pause:.0f}s.")
                 time.sleep(pause)
+            _tell_parts()
             dl_opts['download_ranges'] = lambda inf, ydl, todo=todo: _sections(inf, ydl, todo)
             with yt_dlp.YoutubeDL(dl_opts) as ydl:
                 ydl.process_ie_result(copy.deepcopy(info), download=True)
@@ -1156,6 +1180,7 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
         # Extracted ONCE, unprocessed, and handed to the download below: a
         # plain ydl.download([url]) ran the whole extraction again (player
         # clients, API JSON, m3u8), 4-9 s of round trips per attempt.
+        _tell(asking=True)
         with yt_dlp.YoutubeDL(_base_opts(extractor_args, proxy, cookies)) as ydl:
             info = ydl.extract_info(url, download=False, process=False)
         if isinstance(meta_out, dict):
@@ -1355,12 +1380,15 @@ Technical Details: {str(last_err)}
         # monthly proxy-bandwidth counter. Not shown to clients (log filter).
         print(f"PROXY_BYTES={paid_bytes}")
     if ranges is not None:
+        _tell(done=True, secs=round(time.time() - step_start_time), have=sum(p is not None for p in _out["pieces"]), of=len(ranges))
         print(f"✅ {sum(p is not None for p in _out['pieces'])}/{len(ranges)} pieces downloaded "
               f"in {time.time() - step_start_time:.2f}s.")
         return _out["pieces"], sanitized_title
     if audio_only:
+        _tell(done=True, secs=round(time.time() - step_start_time))
         print(f"✅ Audio downloaded in {time.time() - step_start_time:.2f}s: {_out['path']}")
         return _out["path"], sanitized_title
+    _tell(done=True, secs=round(time.time() - step_start_time))
     print(f"✅ Video downloaded in {time.time() - step_start_time:.2f}s: {downloaded_file}")
     return downloaded_file, sanitized_title
 
