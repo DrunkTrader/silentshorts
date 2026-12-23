@@ -1,4 +1,5 @@
 import io
+import itertools
 import argparse
 import os
 
@@ -168,6 +169,8 @@ def test_the_progress_reaches_the_app_past_an_unfinished_progress_bar(main, fake
             hook({"status": "downloading", "downloaded_bytes": 43, "total_bytes": 100})
         return real(self, info, download)
     monkeypatch.setattr(fake_ydl, "process_ie_result", download)
+    clock = itertools.count(1000, 10)                    # progress is told every 3 s at most
+    monkeypatch.setattr(main.time, "monotonic", lambda: float(next(clock)))
     main._download_youtube_video(YT, str(tmp_path), audio_only=True)
     seen = []
     monkeypatch.setitem(app.jobs, "j", {"logs": [], "status": "processing"})
