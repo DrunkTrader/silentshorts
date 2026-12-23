@@ -411,14 +411,10 @@ def _canonical_clip_file(output_dir, base_name, index):
         # and subtitled_<ts>_hooked_<ts>_{clean}, i.e. captioned recuts and
         # captioned hooks; the bare recut_/hooked_/hook_ patterns cover
         # derivations that shipped uncaptioned (hook_ is the legacy manual-
-        # hook prefix, kept so old jobs still resolve).
-        derived = (glob.glob(os.path.join(output_dir, f"subtitled_*_{clean}"))
-                   + glob.glob(os.path.join(output_dir, f"recut_*_{clean}"))
-                   + glob.glob(os.path.join(output_dir, f"hooked_*_{clean}"))
-                   + glob.glob(os.path.join(output_dir, f"hook_{clean}"))
-                   # The music layer is made last, on top of any of them.
-                   + glob.glob(os.path.join(output_dir, f"music_*_{clean}"))
-                   + glob.glob(os.path.join(output_dir, f"wm_*{clean}")))
+        # hook prefix, kept so old jobs still resolve). The music layer is made
+        # last, on top of any of them. Escaped: a title may hold [brackets].
+        derived = [path for layer in ("subtitled_*_", "recut_*_", "hooked_*_", "hook_", "music_*_", "wm_*")
+                   for path in glob.glob(os.path.join(glob.escape(output_dir), layer + glob.escape(clean)))]
     except Exception:
         derived = []
     if not derived:
@@ -2549,7 +2545,7 @@ app.include_router(_jobs.router)
 def mount_dashboard(app, dist):
     """Serve the built dashboard (``npm run build``) at /, so one process is the
     whole app. Without a build the API runs alone and Vite serves the page."""
-    if not os.path.isfile(os.path.join(dist, "index.html")):
+    if os.environ.get("DASHBOARD", "1").strip() == "0" or not os.path.isfile(os.path.join(dist, "index.html")):
         return
 
     class Dashboard(StaticFiles):

@@ -28,6 +28,7 @@ from silentshorts.integrations.drive_watch import DriveWatch
 from silentshorts.layouts import tweet_card_config as card_cfg
 from silentshorts.layouts import tweet_card_fonts as card_fonts
 from silentshorts.pipeline import jsonfile
+from silentshorts.render import music as bg_music
 from silentshorts.render.hooks import HOOK_STYLES
 from silentshorts.render.subtitles import CAPTION_PRESETS
 from silentshorts.selection.clip_selection import CLIP_MAX_CEILING, CLIP_MIN_FLOOR, clip_rank
@@ -58,6 +59,10 @@ HELP = (
     "Not saved in presets.\n\n"
     "/library - the split-screen videos, with delete buttons (imports the server folder first)\n"
     "Send a video with the caption /save <name> to add it to the library.\n"
+    "/music - background music tracks: add one by link or file, or delete one. Pick a track in a panel's "
+    "Music row or with 🎵 Music under a clip. Songs you do not own can get a copyright claim on YouTube.\n"
+    "/music <job> <percent|off> - change or remove the music of a finished job; put a clip number before "
+    "the percent for one clip\n"
     "/presets - list saved presets\n"
     "/preset_delete <name> - delete a preset\n"
     "/preset_default <name> - the preset new panels start from\n"
@@ -87,6 +92,7 @@ MENU = (("input", "Videos in the Google Drive input folder"), ("queue", "Publish
         ("slots", "Publish times"), ("visibility", "Default visibility"), ("channel", "YouTube channel"),
         ("clips", "Resend the clips of a job"), ("cut", "Cut an exact part as a clip"),
         ("scheduled", "Scheduled uploads"), ("presets", "Saved settings"), ("library", "Split-screen videos"),
+        ("music", "Background music"),
         ("help", "What I can do"))
 NO_UPLOAD = ("\n\nUpload to YouTube is off: connect a channel in the dashboard's Settings. "
              "Until then clips come without approval buttons.")
@@ -115,7 +121,22 @@ SPLIT_OPTIONS = {
 DEFAULTS = {"cap": "default", "lay": "auto", "fmt": "vertical", "hook": "pill",
             "n": "auto", "len": "30-60", "lng": "auto", "hs": "hinglish", "priv": "private",
             "spl": "off", "pos": "bottom", "rat": "50/50", "aud": "source", "off": "0", "src": None, "tc": {},
-            "ts": None}
+            "ts": None, "music": None, "mvol": bg_music.DEFAULT_VOLUME}
+# Background music: "music" is {"id", "name"} of a track, "mvol" its percentage of the clip's loudness.
+VOLUMES = (5, 10, 15, 20, 30, 50)
+MUSIC_WAITS = ("mu_link", "mu_file")
+# clip_music.EXTENSIONS, without importing the API into the bot (a test keeps them equal).
+MUSIC_EXT = (".mp3", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac", ".mp4", ".mov", ".webm", ".mkv")
+MUSIC_PROMPTS = {
+    "ml": ("mu_link", "Send the link of the music. The server downloads its sound, which can take a minute."),
+    "mf": ("mu_file", "Send the music: an audio file, a voice message or a video (its sound is used). A bot "
+                      "can download at most 20 MB; for a bigger one use Send a link or add it in the web app."),
+    "mv": ("mu_vol", f"Send the music volume as a percentage from 1 to {bg_music.MAX_VOLUME} of the clip's "
+                     "loudness, like 12."),
+}
+MUSIC_USAGE = ("Usage: /music <job> <percent> or /music <job> off. For one clip: "
+               "/music <job> <clip number> <percent|off>.")
+COPYRIGHT = "Songs you do not own can get a copyright claim on YouTube."
 NAME_BYTES = 32   # preset names ride in callback_data ("l:<name>", 64-byte cap)
 TITLE_CHARS = 100
 WHY_CHARS = 200
@@ -380,6 +401,39 @@ def link_timestamps(text):
         return None, None
 def _num(v) -> str:
     return str(int(v)) if v == int(v) else f"{v:.3f}".rstrip("0")
+def clean_volume(raw):
+    """A music percentage (the default for nothing), or None when it is not one."""
+    try:
+        value = bg_music.volume(raw)
+    except bg_music.MusicError:
+        return None
+    return int(value) if value == int(value) else value
+
+
+def music_label(s) -> str:
+    track = s.get("music")
+    return f"{track['name']}, {_num(s.get('mvol', bg_music.DEFAULT_VOLUME))}%" if track else "off"
+
+
+def music_file(msg) -> Optional[tuple]:
+    """(Telegram file, track name) of a message that carries sound, else None."""
+    audio, voice, video, doc = (msg.get(k) for k in ("audio", "voice", "video", "document"))
+    if audio:
+        title = " - ".join(p for p in (audio.get("performer"), audio.get("title")) if p) if audio.get(
+            "title") else ""
+        found, name = audio, title or os.path.splitext(audio.get("file_name") or "")[0]
+    elif voice:
+        found, name = voice, "Voice message"
+    elif video:
+        found, name = video, os.path.splitext(video.get("file_name") or "")[0]
+    elif doc and (str(doc.get("mime_type", "")).startswith(("audio/", "video/"))
+                  or os.path.splitext(doc.get("file_name") or "")[1].lower() in MUSIC_EXT):
+        found, name = doc, os.path.splitext(doc.get("file_name") or "")[0]
+    else:
+        return None
+    return found, " ".join(str(name).split())[:120] or "Telegram track"
+
+
 def clean_settings(s) -> dict:
     """Every key present with a value the current code offers (old presets may name
     a style that is gone). Split on forces vertical: the split renders 9:16 only."""
@@ -391,6 +445,11 @@ def clean_settings(s) -> dict:
     out["src"] = ({"id": src["id"], "name": str(src.get("name") or "video")[:64]}
                   if isinstance(src, dict) and isinstance(src.get("id"), str)
                   and _ID_RE.match(src["id"]) else None)
+    track = s.get("music")
+    out["music"] = ({"id": track["id"], "name": str(track.get("name") or "track")[:64]}
+                    if isinstance(track, dict) and isinstance(track.get("id"), str)
+                    and _ID_RE.match(track["id"]) else None)
+    out["mvol"] = clean_volume(s.get("mvol")) or bg_music.DEFAULT_VOLUME
     out["tc"] = clean_tc(s.get("tc"))
     out["ts"] = None
     out["spl"] = "on" if s.get("spl") == "on" else "off"
@@ -609,6 +668,8 @@ def form_fields(s) -> dict:
                 f[key] = _num(value)
     if tc_payload(s):
         f["tweet_card"] = tc_payload(s)
+    if s.get("music"):
+        f.update(music_id=s["music"]["id"], music_volume=_num(s.get("mvol", bg_music.DEFAULT_VOLUME)))
     return f
 
 
@@ -912,6 +973,14 @@ class IntakeBot:
         if waiting:
             self._save()
             kind = waiting.get("kind")
+            caption = parse_command(msg.get("caption") or "")
+            # Either state takes a link or a file: a link sent here never starts a job.
+            if kind in MUSIC_WAITS and not cmd and not (caption and caption[0] == "/save"):
+                url, found = extract_url(text), music_file(msg)
+                if url or found:
+                    return await self._music_add(c, chat_id, waiting, url=url, found=found)
+                return await self._say(c, chat_id, "That is not a music file or a link. Press the button "
+                                                   "to try again.")
             if kind == "split_video" and doc:
                 return await self._split_video(c, chat_id, waiting, doc)
             if kind == "split_link" and text and not cmd and extract_url(text):
@@ -939,7 +1008,7 @@ class IntakeBot:
             fn = {"/cut": self._cut, "/scheduled": self._scheduled, "/presets": self._presets,
                   "/preset_delete": self._preset_delete,
                   "/preset_default": self._preset_default,
-                  "/library": self._library, "/jobs": self._jobs,
+                  "/library": self._library, "/music": self._music_cmd, "/jobs": self._jobs,
                   "/clips": self._clips, "/queue": self._queue_cmd,
                   "/visibility": self._visibility_cmd, "/slots": self._slots_cmd,
                   "/drive": self._drive_cmd, "/channel": self._channel_cmd,
@@ -982,13 +1051,15 @@ class IntakeBot:
             lines.append(tc_line(s))
         if drive:
             lines = [ln for k, ln in zip([*OPTIONS, "tc"], lines) if k not in DRIVE_HIDDEN]
+        note = f"\n\n⚠️ {panel['note']}" if panel.get("note") else ""
+        music = f"Music: {music_label(s)}"
         if drive == "all":
             return ("Google Drive videos: every video in the input folder is made with these settings.\n\n"
-                    + "\n".join(lines) + "\n\nPick options, then press Save.")
+                    + "\n".join([*lines, music]) + note + "\n\nPick options, then press Save.")
         lines.append(ts_line(s))
         if not drive:
             lines.append(IntakeBot.split_line(s))
-        note = f"\n\n⚠️ {panel['note']}" if panel.get("note") else ""
+        lines.append(music)
         return f"New job: {what}\n\n" + "\n".join(lines) + note + "\n\nPick options, then press Start."
 
     @staticmethod
@@ -1010,7 +1081,8 @@ class IntakeBot:
         start = [_btn("✅ Save for Drive videos" if drive == "all" else "▶️ Start", "go")]
         if s["lay"] == "tweet_card":
             start.append(_btn("🐦 Tweet card details", "m:tc"))
-        return _rows(opts, 2) + [start, [_btn("💾 Save as preset", "sv"), _btn("📂 Load preset", "ld")],
+        music = [_btn(f"Music: {music_label(s)}"[:60], "m:mus")]
+        return _rows(opts, 2) + [music, start, [_btn("💾 Save as preset", "sv"), _btn("📂 Load preset", "ld")],
                                  [_btn("✖️ Cancel", "x")]]
     @staticmethod
     def tc_keyboard(s):
@@ -1104,6 +1176,17 @@ class IntakeBot:
         return [[_btn(f"🗑 {str(i.get('name') or 'video')[:40]}", f"lx:{i['id']}")] for i in items
                 if _ID_RE.match(str(i.get("id")))]
 
+    @staticmethod
+    def music_keyboard(s, items, last):
+        """The track and volume choice; ``last`` is the bottom row."""
+        cur, vol = (s.get("music") or {}).get("id"), s.get("mvol", bg_music.DEFAULT_VOLUME)
+        rows = [[_btn(("✓ " if not cur else "") + "Off", "mu:off")]]
+        rows += [[_btn((("✓ " if i["id"] == cur else "") + str(i.get("name") or "track"))[:40], f"mu:{i['id']}")]
+                 for i in items if _ID_RE.match(str(i.get("id")))]
+        rows.append([_btn("🔗 Send a link", "sw:ml"), _btn("📤 Send a file", "sw:mf")])
+        rows += _rows([_btn(("✓ " if vol == v else "") + f"{v}%", f"mv:{v}") for v in VOLUMES], 3)
+        return rows + [[_btn("⌨️ Type a number", "sw:mv")], last]
+
     def presets_keyboard(self, chat_id):
         names = sorted(self._presets_of(chat_id))
         return _rows([_btn(n, f"l:{n}") for n in names], 2) + [[_btn("« Back", "m:")]]
@@ -1127,10 +1210,26 @@ class IntakeBot:
             panel["note"] = (f"The split-screen video {s['src']['name']} is no longer in the "
                              "library, so split screen is off for this run.")
 
+    async def _check_music(self, c, panel) -> bool:
+        """True when the chosen track is gone from the library: music is then off for this run."""
+        s = panel["s"]
+        track = s.get("music")
+        if not track:
+            return False
+        items, _err = await self._music_items(c)
+        if items is None or track["id"] in {i.get("id") for i in items}:
+            return False
+        s["music"] = None
+        note = (f"The track {track['name']} is no longer in the library, so this run has no music. "
+                "Choose again under Music.")
+        panel["note"] = "\n".join(n for n in (panel.get("note"), note) if n)
+        return True
+
     async def _open_panel(self, c, chat_id, src, ts=None, note=None):
         saved = self.data["queue"].get("drive_settings") if drive_kind(src) else None
         panel = {"src": src, "s": clean_settings(saved) if saved else self._start_settings(chat_id)}
         await self._check_split_src(c, panel)
+        await self._check_music(c, panel)
         panel["s"]["ts"] = ts
         if note and not panel.get("note"):
             panel["note"] = note
@@ -1138,6 +1237,9 @@ class IntakeBot:
                               self.panel_keyboard(panel["s"], drive_kind(src)))
         if mid is None:
             return
+        self._keep_panel(chat_id, mid, panel)
+
+    def _keep_panel(self, chat_id, mid, panel):
         panels = self._panels(chat_id)
         panels[str(mid)] = panel
         for old in list(panels)[:-10]:
@@ -1189,10 +1291,34 @@ class IntakeBot:
             return await self._job_cancel(c, chat_id, mid, head, arg)
         if head == "sm":
             return await self._show_more(c, chat_id, mid, arg)
+        if head in ("md", "my", "mn", "ma"):
+            return await self._music_library_action(c, chat_id, mid, head, arg)
+        if head == "mc":
+            return await self._clip_music_open(c, chat_id, arg)
         panel = self._panels(chat_id).get(str(mid))
         if panel is None:
             return "This panel has expired. Send the link again."
         s = panel["s"]
+        if "clip" in panel and not (head in ("mu", "mv", "x", "go")
+                                    or head == "sw" and arg in MUSIC_PROMPTS):
+            return None
+        if head == "mu":
+            return await self._music_pick(c, chat_id, mid, panel, arg)
+        if head == "mv":
+            if arg not in map(str, VOLUMES):
+                return None
+            s["mvol"] = int(arg)
+            self._save()
+            await self._redraw_music(c, chat_id, mid, panel)
+            return f"Music volume {arg}%."
+        if head == "go" and "clip" in panel:
+            return await self._clip_music_apply(c, chat_id, mid, panel)
+        if head == "m" and arg == "mus":
+            items, note = await self._import_music(c)
+            if items is None:
+                return f"Could not read the music: {note}"
+            await self._keys(c, chat_id, mid, self.music_keyboard(s, items, [_btn("« Back", "m:")]))
+            return note or None
         if head == "m":
             if arg in OPTIONS or arg in SPLIT_OPTIONS:
                 kb = self.option_keyboard(s, arg)
@@ -1255,6 +1381,7 @@ class IntakeBot:
                                   "(commas or new lines between them). One clip per range, no AI "
                                   f"picking; each {CLIP_MIN_FLOOR:g} to {CLIP_MAX_CEILING:g} seconds, up to "
                                   f"{MAX_RANGES}, not overlapping. Times: 1:05, 1:02:03, 65 or 1m5s."),
+                **MUSIC_PROMPTS,
             }.get(arg, (None, None))
             if kind:
                 self.data["awaiting"][str(chat_id)] = {"kind": kind, "panel": str(mid)}
@@ -1290,6 +1417,7 @@ class IntakeBot:
             panel["s"] = clean_settings(saved)
             panel["s"]["ts"] = ts
             await self._check_split_src(c, panel)
+            await self._check_music(c, panel)
             self._save()
             await self._redraw(c, chat_id, mid, panel)
             return f"Loaded {arg}."
@@ -1302,6 +1430,10 @@ class IntakeBot:
             self._panels(chat_id).pop(str(mid), None)
             self._save()
             await self._edit(c, chat_id, mid, "Cancelled.")
+        elif head in ("go", "tk") and await self._check_music(c, panel):
+            self._save()
+            await self._redraw(c, chat_id, mid, panel)
+            return "That track is gone. Press Start to go on without music, or choose again."
         elif head in ("go", "tk") and drive_kind(panel["src"]):
             if head == "tk":
                 s["tc"] = {}
@@ -1402,6 +1534,15 @@ class IntakeBot:
         panel = self._panels(chat_id).get(waiting.get("panel") or "")
         if panel is None:
             return await self._say(c, chat_id, "That panel is gone; nothing saved.")
+        if waiting.get("kind") == "mu_vol":
+            volume = clean_volume(text)
+            if volume is None:
+                return await self._say(c, chat_id, f"The volume is a number from 1 to {bg_music.MAX_VOLUME}. "
+                                                   "Press Type a number again.")
+            panel["s"]["mvol"] = volume
+            self._save()
+            await self._redraw_music(c, chat_id, int(waiting["panel"]), panel)
+            return await self._say(c, chat_id, f"Music volume set to {_num(volume)}%.")
         if str(waiting.get("kind")).startswith("tc_"):
             return await self._tc_answer(c, chat_id, waiting, panel, text)
         if str(waiting.get("kind")).startswith("ts_"):
@@ -1663,6 +1804,342 @@ class IntakeBot:
             return "Deleted."
         return "Already gone." if status == 404 else f"Could not delete: {self._detail(body)}"
 
+    # --- background music -----------------------------------------------
+    # A panel with "clip": "<job>:<i>" holds the choice for one finished clip; its
+    # buttons are the same as a job panel's Music menu.
+    async def _music_items(self, c):
+        """(items, None) from the API, or (None, reason)."""
+        status, body = await self._api(c, "GET", "/api/music")
+        if status != 200:
+            return None, "SilentShorts is not reachable" if status == 0 else self._detail(body)
+        return [i for i in body.get("items") or [] if isinstance(i, dict)], None
+
+    async def _import_music(self, c):
+        """Import the server's music folder, then (items, note) or (None, reason)."""
+        status, body = await self._api(c, "POST", "/api/music/import", timeout=600)
+        note = ""
+        if status == 200:
+            if body.get("imported"):
+                note += "Imported from the folder: " + ", ".join(map(str, body["imported"])) + "\n"
+            if body.get("skipped"):
+                note += "Left in the folder (not usable): " + ", ".join(map(str, body["skipped"])) + "\n"
+        items, err = await self._music_items(c)
+        return (items, note) if items is not None else (None, err)
+
+    @staticmethod
+    def clip_music_text(panel) -> str:
+        return (f"{panel['head']}\n\nMusic: {music_label(panel['s'])}\n\n"
+                "Pick a track and a volume, then press ✅ Send updated clip.")
+
+    async def _redraw_music(self, c, chat_id, mid, panel):
+        """The panel with its Music menu open."""
+        items, _err = await self._music_items(c)
+        if "clip" in panel:
+            text = self.clip_music_text(panel)
+            last = [_btn("✅ Send updated clip", "go"), _btn("✖️ Cancel", "x")]
+        else:
+            text, last = self.panel_text(panel), [_btn("« Back", "m:")]
+        await self._edit(c, chat_id, mid, text, self.music_keyboard(panel["s"], items or [], last))
+
+    async def _music_pick(self, c, chat_id, mid, panel, arg):
+        s = panel["s"]
+        if arg == "off":
+            s["music"] = None
+            said = "Music off."
+        else:
+            items, err = await self._music_items(c)
+            item = next((i for i in items or [] if i.get("id") == arg and _ID_RE.match(arg)), None)
+            if item is None:
+                return f"Could not read the music: {err}" if err else "That track is gone from the library."
+            s["music"] = {"id": arg, "name": str(item.get("name") or "track")[:64]}
+            said = f"Picked {s['music']['name']}."
+        panel.pop("note", None)
+        self._save()
+        await self._redraw_music(c, chat_id, mid, panel)
+        return said
+
+    async def _music_add(self, c, chat_id, waiting, url=None, found=None):
+        """Take a link or a Telegram file into the library; the slow part runs in the background."""
+        mid = waiting.get("panel")
+        if mid and self._panels(chat_id).get(mid) is None:
+            return await self._say(c, chat_id, "That panel is gone. Open the Music menu again.")
+        if not url and int(found[0].get("file_size") or 0) > FILE_LIMIT:
+            return await self._say(c, chat_id, "That file is over 20 MB, the most a bot can download. Send "
+                                               "a link instead, or add it in the web app.")
+        await self._say(c, chat_id, "Adding the music. This can take a minute...")
+        self._spawn(self._music_add_task(chat_id, mid, url, found))
+
+    async def _upload_track(self, c, found):
+        doc, name = found
+        tmp, err = await self._tg_download(c, doc)
+        if tmp is None:
+            return 400, {"detail": err}
+        ext = os.path.splitext(doc.get("file_name") or "")[1].lower()
+        ext = ext if ext in MUSIC_EXT else os.path.splitext(tmp)[1].lower()
+        try:
+            with open(tmp, "rb") as f:
+                return await self._api(c, "POST", "/api/music", data={"name": name}, timeout=600,
+                                       files={"file": (f"telegram{ext}", f, "application/octet-stream")})
+        finally:
+            _unlink(tmp)
+
+    async def _music_add_task(self, chat_id, mid, url, found):
+        async with self.client_factory() as c:
+            # The bot never fetches a link: the API downloads it under its own guards.
+            status, body = (await self._api(c, "POST", "/api/music", data={"url": url}, timeout=1800)
+                            if url else await self._upload_track(c, found))
+            if status != 200 or not _ID_RE.match(str(body.get("id"))):
+                reason = "SilentShorts is not reachable" if status == 0 else self._detail(body)
+                return await self._say(c, chat_id, f"Could not add that music: {self._safe(reason)[:300]}")
+            name = str(body.get("name") or "track")[:64]
+            panel = self._panels(chat_id).get(mid) if mid else None
+            if panel is None:
+                await self._say(c, chat_id, f"Music added: {name}." +
+                                (" That panel is gone; it is saved in /music." if mid else ""))
+                if not mid:
+                    await self._say(c, chat_id, *await self._music_view(c))
+                return
+            panel["s"]["music"] = {"id": body["id"], "name": name}
+            panel.pop("note", None)
+            self._save()
+            await self._redraw_music(c, chat_id, int(mid), panel)
+            await self._say(c, chat_id, f"Music added and chosen: {name} (saved in /music).")
+
+    # /music: the library. callback_data "md:<id>" asks, "my:<id>" deletes, "mn:" keeps,
+    # "ma:ml" / "ma:mf" add by link or file.
+    async def _music_view(self, c):
+        items, err = await self._music_items(c)
+        add = [_btn("🔗 Send a link", "ma:ml"), _btn("📤 Send a file", "ma:mf")]
+        if items is None:
+            return f"Could not read the music: {err}", None
+        if not items:
+            return f"No music yet. Add a track by link or file.\n\n{COPYRIGHT}", [add]
+        lines = [f"{n + 1}. {i.get('name') or 'track'} ({fmt_duration(i.get('duration') or 0)})"
+                 for n, i in enumerate(items)]
+        rows = [[_btn(f"🗑 {str(i.get('name') or 'track')[:40]}", f"md:{i['id']}")] for i in items
+                if _ID_RE.match(str(i.get("id")))]
+        return ("Music (tap 🗑 to delete):\n" + "\n".join(lines) + "\n\nPick a track in a panel's Music row "
+                f"or with 🎵 Music under a clip.\n{COPYRIGHT}"), rows + [add]
+
+    async def _music_cmd(self, c, chat_id, rest):
+        words = rest.split()
+        if not words:
+            items, note = await self._import_music(c)
+            text, markup = await self._music_view(c)
+            return await self._say(c, chat_id, (note + "\n" if items is not None and note else "") + text,
+                                   markup)
+        if len(words) not in (2, 3):
+            return await self._say(c, chat_id, MUSIC_USAGE)
+        job_id = self._resolve(chat_id, words[0])
+        if not job_id:
+            return await self._say(c, chat_id, "No such job. Use the short id from its Queued message.")
+        clip = None
+        if len(words) == 3:
+            if not (words[1].isdecimal() and 0 < int(words[1]) < 1000):
+                return await self._say(c, chat_id, MUSIC_USAGE)
+            clip = int(words[1]) - 1
+        volume = None
+        if words[-1].lower() != "off":
+            volume = clean_volume(words[-1])
+            if volume is None:
+                return await self._say(c, chat_id, f"The music volume is a percentage from 1 to "
+                                                   f"{bg_music.MAX_VOLUME}, or off.")
+        await self._say(c, chat_id, f"🎵 Working on job {job_id[:8]}…")
+        self._spawn(self._music_job_task(chat_id, job_id, clip, volume))
+
+    async def _music_library_action(self, c, chat_id, mid, head, arg):
+        if head == "ma":
+            if arg not in ("ml", "mf"):
+                return None
+            kind, prompt = MUSIC_PROMPTS[arg]
+            self.data["awaiting"][str(chat_id)] = {"kind": kind}
+            self._save()
+            await self._say(c, chat_id, prompt)
+            return None
+        if head == "mn":
+            await self._edit(c, chat_id, mid, *await self._music_view(c))
+            return "Kept."
+        if not _ID_RE.match(arg):
+            return None
+        if head == "md":
+            await self._keys(c, chat_id, mid, [[_btn("Yes, delete", f"my:{arg}"), _btn("No", "mn:")]])
+            return "Delete this track?"
+        status, body = await self._api(c, "DELETE", f"/api/music/{arg}")
+        await self._edit(c, chat_id, mid, *await self._music_view(c))
+        if status == 200:
+            return "Deleted. Clips that have it keep it."
+        return "Already gone." if status == 404 else f"Could not delete: {self._detail(body)}"
+
+    async def _job_clips(self, c, job_id):
+        """(clips, None) of a finished job, or (None, why)."""
+        status, body = await self._api(c, "GET", f"/api/status/{job_id}")
+        if status != 200:
+            return None, "SilentShorts is not reachable" if status == 0 else self._detail(body)
+        if body.get("status") != "completed":
+            return None, f"Job {job_id[:8]} is not finished."
+        return (body.get("result") or {}).get("clips") or [], None
+
+    async def _post_music(self, c, job_id, i, fields):
+        """(new video_url, None) from /api/clip/music, or (None, why)."""
+        status, body = await self._api(c, "POST", "/api/clip/music", timeout=1800,
+                                       json={"job_id": job_id, "clip_index": i, **fields})
+        new = body.get("new_video_url") if status == 200 else None
+        if isinstance(new, str) and new.startswith("/videos/"):
+            return new, None
+        reason = (self._detail(body) if 400 <= status < 500 else
+                  "SilentShorts is not reachable" if status == 0 else "the render failed")
+        return None, self._safe(reason)[:200]
+
+    async def _fresh_clip(self, c, job_id, i, clip, new):
+        """The clip as /api/status now lists it (with its signed download_url)."""
+        status, body = await self._api(c, "GET", f"/api/status/{job_id}")
+        fresh = ((body.get("result") or {}).get("clips") or []) if status == 200 else []
+        if i < len(fresh) and isinstance(fresh[i], dict) and fresh[i].get("video_url") == new:
+            return fresh[i]
+        return {**clip, "video_url": new, "download_url": None}
+
+    async def _resend_clip(self, c, chat_id, job_id, i, clip):
+        """A new message for a clip; its record (title, schedule, upload state) stays."""
+        rec = self.data["clips"].get(f"{job_id}:{i}")
+        if rec is None:
+            return await self._deliver(c, chat_id, i, clip, job_id)
+        rec.update(explain(clip))
+        rec["link"] = None
+        markup = self.clip_keyboard(job_id, i, rec)
+        mid = await self._send_file(c, chat_id, clip, self.clip_text(rec), markup) if self.send_files else None
+        rec["kind"] = "caption"
+        if mid is None:
+            rec["link"], rec["kind"] = self._link(clip), "text"
+            mid = await self._say(c, chat_id, self.clip_text(rec), markup)
+        if mid is not None:
+            rec["msg"] = mid
+        self._save()
+
+    async def _music_job_task(self, chat_id, job_id, only, volume):
+        """/music <job> [clip] <percent|off>: ``volume`` None removes the music."""
+        async with self.client_factory() as c:
+            clips, why = await self._job_clips(c, job_id)
+            if clips is None:
+                return await self._say(c, chat_id, why)
+            if only is not None and only >= len(clips):
+                return await self._say(c, chat_id, f"Job {job_id[:8]} has {len(clips)} clips.")
+            raw = self.data["job_settings"].get(job_id)
+            track = clean_settings(raw)["music"]
+            if only is None and raw is not None:   # later /cut clips follow; "off" keeps the track for later
+                raw["music_off"] = volume is None
+                if volume is not None:
+                    raw["mvol"] = volume
+                self._save()
+            done, problems = 0, []
+            for i in range(len(clips)) if only is None else [only]:
+                has = clips[i].get("music")
+                if volume is None:
+                    if not has:
+                        continue
+                    fields = {}
+                elif has:
+                    fields = {"volume": volume}
+                elif track:
+                    fields = {"music_id": track["id"], "volume": volume}
+                else:
+                    problems.append(f"Clip {i + 1} has no music yet: choose a track with its 🎵 Music button.")
+                    continue
+                new, why = await self._post_music(c, job_id, i, fields)
+                if new is None:
+                    problems.append(f"Clip {i + 1}: {why}")
+                    continue
+                done += 1
+                # Clips still behind "Show more" are sent in their new version when asked for.
+                sent = f"{job_id}:{i}" in self.data["clips"]
+                if not sent and only is None:
+                    continue
+                fresh = await self._fresh_clip(c, job_id, i, clips[i], new)
+                if sent:
+                    await self._resend_clip(c, chat_id, job_id, i, fresh)
+                else:   # its first delivery: split screen still has to be applied
+                    await self._send_clip(c, chat_id, job_id, i, fresh, clean_settings(raw))
+            count = f"{done} clip{'' if done == 1 else 's'} of job {job_id[:8]}"
+            if done:
+                said = (f"Music removed from {count}." if volume is None
+                        else f"Music at {_num(volume)}% on {count}.")
+            else:
+                said = "" if problems else "There is no music to remove."
+            await self._say(c, chat_id, "\n".join(line for line in (said, *problems) if line))
+
+    async def _clip_music_open(self, c, chat_id, key):
+        """🎵 Music under a clip: a message of its own with the track and volume choice."""
+        rec = self.data["clips"].get(key)
+        if rec is None or rec.get("chat") != chat_id:
+            return "I do not know that clip any more."
+        if rec.get("state") in ("uploading", "uploaded"):
+            return "That clip is already on its way to YouTube."
+        job_id, i = key.rsplit(":", 1)[0], rec["i"]
+        clips, why = await self._job_clips(c, job_id)
+        if clips is None or i >= len(clips):
+            return why or "That clip is not on the server any more."
+        items, note = await self._import_music(c)
+        if items is None:
+            return f"Could not read the music: {note}"
+        has = clips[i].get("music")
+        s = clean_settings({"music": has, "mvol": (has or {}).get("volume")
+                            or clean_settings(self.data["job_settings"].get(job_id))["mvol"]})
+        panel = {"clip": key, "s": {"music": s["music"], "mvol": s["mvol"]},
+                 "head": f"Music for clip {i + 1}: {rec['title']}\nNow: {music_label(s)}"}
+        mid = await self._say(c, chat_id, self.clip_music_text(panel), self.music_keyboard(
+            s, items, [_btn("✅ Send updated clip", "go"), _btn("✖️ Cancel", "x")]))
+        if mid is not None:
+            self._keep_panel(chat_id, mid, panel)
+        return None
+
+    async def _clip_music_apply(self, c, chat_id, mid, panel):
+        rec = self.data["clips"].get(panel["clip"])
+        if rec is None:
+            return "I do not know that clip any more."
+        if rec.get("state") in ("uploading", "uploaded"):
+            return "That clip is already on its way to YouTube."
+        self._panels(chat_id).pop(str(mid), None)
+        self._save()
+        await self._edit(c, chat_id, mid, f"{panel['head'].splitlines()[0]}\n⏳ Working on it...")
+        self._spawn(self._clip_music_task(chat_id, mid, panel))
+        return None
+
+    async def _clip_music_task(self, chat_id, mid, panel):
+        job_id, i = panel["clip"].rsplit(":", 1)
+        i, track, volume = int(i), panel["s"]["music"], panel["s"]["mvol"]
+        head = panel["head"].splitlines()[0]
+        async with self.client_factory() as c:
+            clips, why = await self._job_clips(c, job_id)
+            new = None
+            if clips is not None and i < len(clips):
+                has = clips[i].get("music")
+                if not track and not has:
+                    return await self._edit(c, chat_id, mid, f"{head}\nThis clip has no music.")
+                # The same track by volume alone: the job has its own copy, the library may not.
+                fields = ({} if not track else {"volume": volume} if has and has.get("id") == track["id"]
+                          else {"music_id": track["id"], "volume": volume})
+                new, why = await self._post_music(c, job_id, i, fields)
+            if new is None:
+                return await self._edit(c, chat_id, mid, f"{head}\nCould not change the music: "
+                                                         f"{why or 'that clip is gone'}")
+            await self._resend_clip(c, chat_id, job_id, i, await self._fresh_clip(c, job_id, i, clips[i], new))
+            await self._edit(c, chat_id, mid, f"{head}\n✅ Music: {music_label(panel['s'])}")
+
+    async def checked_music(self, c, options) -> dict:
+        """Drive videos start by themselves: a deleted track must not fail them, so the video
+        is made without music and the chats are told."""
+        if not options.get("music_id"):
+            return options
+        items, _err = await self._music_items(c)
+        if items is None or options["music_id"] in {i.get("id") for i in items}:
+            return options
+        saved = self.data["queue"].get("drive_settings")
+        if isinstance(saved, dict) and (saved.get("music") or {}).get("id") == options["music_id"]:
+            saved["music"] = None
+            self._save()
+        await self.notify("The music chosen for Google Drive videos is no longer in the library, so this "
+                          "video is made without it. Choose again with /drive.")
+        return {k: v for k, v in options.items() if k not in ("music_id", "music_volume")}
+
     async def _queued(self, c, chat_id, status, body, settings):
         job_id = body.get("job_id") if isinstance(body, dict) else None
         if status != 200 or not job_id:
@@ -1776,11 +2253,7 @@ class IntakeBot:
                                        timeout=1800)
         new = body.get("new_video_url") if status == 200 else None
         if isinstance(new, str) and new.startswith("/videos/"):
-            st, sb = await self._api(c, "GET", f"/api/status/{job_id}")
-            fresh = ((sb.get("result") or {}).get("clips") or []) if st == 200 else []
-            if i < len(fresh) and isinstance(fresh[i], dict) and fresh[i].get("video_url") == new:
-                return fresh[i], None   # carries the signed download_url
-            return {**clip, "video_url": new, "download_url": None}, None
+            return await self._fresh_clip(c, job_id, i, clip, new), None
         reason = (self._detail(body) if 400 <= status < 500 else
                   "SilentShorts is not reachable" if status == 0 else "the render failed")
         return clip, f"Split screen failed ({self._safe(reason)[:150]}), so this is the plain clip."
@@ -1881,15 +2354,18 @@ class IntakeBot:
         return head + why + out if len(head + why + out) <= CAPTION_CHARS else head + out
 
     def clip_keyboard(self, job_id, i, rec):
-        # Without the n8n webhook there is nothing to approve: no buttons at all.
-        if not self.uploads_enabled or rec.get("state") in ("uploading", "uploaded", "skipped"):
+        if rec.get("state") in ("uploading", "uploaded", "skipped"):
             return []
         k = f"{job_id}:{i}"
+        music = [_btn("🎵 Music", f"mc:{k}")]
+        # Without somewhere to upload to there is nothing to approve: music only.
+        if not self.uploads_enabled:
+            return [music]
         if rec.get("state") == "scheduled":
             return [[_btn("❌ Cancel schedule", f"qc:{k}"), _btn("⏫ Upload now", f"u:{k}")],
-                    [_btn("✏️ Edit title", f"t:{k}")]]
+                    [_btn("✏️ Edit title", f"t:{k}")], music]
         return [[_btn("✅ Upload to YouTube", f"u:{k}"), _btn("⏭ Skip", f"k:{k}")],
-                [_btn("✏️ Edit title", f"t:{k}"), _btn("🗓 Schedule upload", f"q:{k}")]]
+                [_btn("✏️ Edit title", f"t:{k}"), _btn("🗓 Schedule upload", f"q:{k}")], music]
 
     def quick_choices(self, now, make):
         """One button per quick time that is still ahead ("today 20:00" drops out
@@ -2419,21 +2895,7 @@ class IntakeBot:
         if not clips:
             return await self._say(c, chat_id, f"Job {job_id[:8]} has no finished clips.")
         for i, clip in enumerate(clips):
-            rec = self.data["clips"].get(f"{job_id}:{i}")
-            if rec is None:
-                await self._deliver(c, chat_id, i, clip, job_id)
-                continue
-            # Keep the record (edited title, schedule, upload state); only the message is new.
-            rec.update(explain(clip))
-            markup = self.clip_keyboard(job_id, i, rec)
-            mid = await self._send_file(c, chat_id, clip, self.clip_text(rec), markup) if self.send_files else None
-            rec["kind"] = "caption"
-            if mid is None:
-                rec["kind"] = "text"
-                mid = await self._say(c, chat_id, self.clip_text(rec), markup)
-            if mid is not None:
-                rec["msg"] = mid
-                self._save()
+            await self._resend_clip(c, chat_id, job_id, i, clip)
 
     async def _show_more(self, c, chat_id, mid, job_id):
         """⏬ Show more: the clips of a job this chat has not been sent yet, best first."""
@@ -2520,6 +2982,12 @@ class IntakeBot:
                 note = f"✂️ Your cut {fmt_duration(body['start'])}-{fmt_duration(body['end'])}"
             except (KeyError, TypeError, ValueError):
                 note = "✂️ Your cut"
+            if s["music"] and not (self.data["job_settings"].get(job_id) or {}).get("music_off"):
+                url, why = await self._post_music(c, job_id, i, {"music_id": s["music"]["id"], "volume": s["mvol"]})
+                if url:
+                    clip = await self._fresh_clip(c, job_id, i, clip, url)
+                else:
+                    note += f"\nNo background music: {why}"
             await self._send_clip(c, chat_id, job_id, i, clip, s, note)
 
     async def _job_cancel(self, c, chat_id, mid, head, arg):

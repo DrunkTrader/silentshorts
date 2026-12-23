@@ -30,6 +30,14 @@ def test_serves_the_build_next_to_the_api(tmp_path):
     assert c.get("/missing").status_code == 404
 
 
+def test_the_page_can_be_switched_off(tmp_path, monkeypatch):
+    (tmp_path / "index.html").write_text("page")
+    monkeypatch.setenv("DASHBOARD", "0")
+    c = _app(tmp_path)
+    assert c.get("/").status_code == 404
+    assert c.get("/api/config").status_code == 200      # the Telegram bot works through the API
+
+
 def test_without_a_build_the_api_runs_alone(tmp_path):
     c = _app(tmp_path / "none")
     assert c.get("/").status_code == 404

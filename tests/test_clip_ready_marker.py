@@ -10,6 +10,7 @@ main.py now announces each clip once its whole chain is done and names the file
 to serve; app.py consumes the marker the way it already consumes PROXY_BYTES.
 """
 import io
+import os
 
 import pytest
 
@@ -74,3 +75,15 @@ class TestMainAnnouncesTheDeliveredFile:
         served_at = main_src.index("served = captioned or deliver_path")
         marker_at = main_src.index('print(f"CLIP_READY {i} {os.path.basename(served)}")')
         assert caption_at < served_at < marker_at
+
+
+@pytest.mark.parametrize("title", ["Talk", "SHOW_-_Episode_01_[English_Dub]", "what?_[a-c]*"])
+def test_a_restart_serves_the_newest_version_whatever_the_title(tmp_path, title):
+    if os.name == "nt" and "?" in title:
+        pytest.skip("not a file name on Windows")
+    clean = f"{title}_clip_1.mp4"
+    for age, prefix in enumerate(("", "subtitled_1_", "music_1798030000000_subtitled_1_")):
+        path = tmp_path / f"{prefix}{clean}"
+        path.write_bytes(b"x")
+        os.utime(path, (1000 + age, 1000 + age))
+        assert app._canonical_clip_file(str(tmp_path), title, 0) == path.name
