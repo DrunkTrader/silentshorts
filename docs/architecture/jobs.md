@@ -225,6 +225,6 @@ The API and the Telegram bot are one small process (about 140 MB). Jobs run in
 their own process, and the local LLM is loaded by Ollama only while it is used.
 Edits (`/api/clip/rerender`, `/cut`, the editor's previews) import the video and AI
 libraries into the API process, where they stay. `IDLE_RESTART_MB` (`api/idle.py`)
-gives that memory back: over that size and after ten minutes without a request, a
+gives that memory back: over that size and after `IDLE_RESTART_MINUTES` (120) without a request, a
 job, an edit or a YouTube upload, the process stops and the service manager starts
 it again. Telegram keeps messages meanwhile.

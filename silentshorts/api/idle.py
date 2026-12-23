@@ -3,8 +3,9 @@
 Jobs run in their own process, but an edit (the clip editor, Telegram's /cut)
 loads the video and AI libraries into this one, and Python never unloads them:
 an idle server then holds several times the memory it started with. With
-IDLE_RESTART_MB set, a server that is over that size and has been quiet for ten
-minutes stops itself, and the service manager starts it again within seconds.
+IDLE_RESTART_MB set, a server that has been quiet for IDLE_RESTART_MINUTES (two
+hours) and still holds more than that stops itself, and the service manager starts
+it again within seconds. It is not a limit: work may use all the memory it needs.
 Only for a server something restarts (systemd ``Restart=always``, Docker).
 """
 import asyncio
@@ -12,7 +13,6 @@ import os
 import signal
 import time
 
-QUIET_SECONDS = 600
 CHECK_SECONDS = 60
 
 _last_use = time.monotonic()
@@ -41,11 +41,19 @@ class Activity:
 Activity.current = None
 
 
-def limit_mb() -> int:
+def _setting(name: str, default: int) -> int:
     try:
-        return max(0, int(os.environ.get("IDLE_RESTART_MB", "0")))
+        return max(0, int(os.environ.get(name, "")))
     except ValueError:
-        return 0
+        return default
+
+
+def limit_mb() -> int:
+    return _setting("IDLE_RESTART_MB", 0)
+
+
+def quiet_seconds() -> int:
+    return 60 * max(1, _setting("IDLE_RESTART_MINUTES", 120))
 
 
 def memory_mb() -> float:
@@ -61,7 +69,7 @@ def should_restart(busy: bool) -> bool:
     limit = limit_mb()
     requests = Activity.current.open if Activity.current else 0
     return bool(limit and not busy and not requests
-                and time.monotonic() - _last_use > QUIET_SECONDS and memory_mb() > limit)
+                and time.monotonic() - _last_use > quiet_seconds() and memory_mb() > limit)
 
 
 async def watch(is_busy):
