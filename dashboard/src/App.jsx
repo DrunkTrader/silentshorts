@@ -3,6 +3,7 @@ import { Youtube, Instagram, Check, Activity, Scissors, Settings, Plus, X, Shiel
 import KeyInput from './components/KeyInput';
 import MediaInput from './components/MediaInput';
 import GoogleAccounts from './components/GoogleAccounts';
+import YoutubeCookies from './components/YoutubeCookies';
 import McpConnectCard from './components/McpConnectCard';
 import ResultCard from './components/ResultCard';
 import ProcessingAnimation from './components/ProcessingAnimation';
@@ -732,6 +733,7 @@ function App() {
                 </p>
               </div>
               <GoogleAccounts />
+              <YoutubeCookies />
               <div className="mb-6"><McpConnectCard /></div>
               <KeyInput onKeySet={setApiKey} savedKey={apiKey}
                 twitchId={twitch.id} twitchSecret={twitch.secret} onTwitchSet={saveTwitch} />

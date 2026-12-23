@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 
 from dotenv import load_dotenv
 
@@ -23,16 +24,28 @@ from silentshorts.pipeline.yt_clients import cookies_path as _cookies_path
 
 
 def _find_cookies_path():
-    # Mirrors main.py's cookie discovery.
     script_dir = PROJECT_ROOT
-    for candidate in [
-        os.path.join(script_dir, 'www.youtube.com_cookies.txt'),
-        os.path.join(script_dir, 'cookies.txt'),
-        _cookies_path(),
-    ]:
+    candidates = [os.path.join(script_dir, 'www.youtube.com_cookies.txt'),
+                  os.path.join(script_dir, 'cookies.txt')]
+    # The default cookies_path() only holds the last download's copy, which may
+    # have been replaced or removed since.
+    if os.environ.get("COOKIES_FILE"):
+        candidates.append(_cookies_path())
+    for candidate in candidates:
         if os.path.exists(candidate):
             return candidate
     return None
+
+
+def _temp_cookies_file():
+    """YOUTUBE_COOKIES, what the download will use, as a private file to delete."""
+    cookies = os.environ.get("YOUTUBE_COOKIES")
+    if not cookies:
+        return None
+    fd, path = tempfile.mkstemp(prefix="probe_ck_", suffix=".txt")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(cookies)
+    return path
 
 
 def main() -> int:
@@ -55,6 +68,7 @@ def main() -> int:
     except Exception:
         print(json.dumps(result))
         return 0
+    temp_cookies = None
     try:
         import yt_dlp
         from silentshorts.pipeline import ssrf_guard
@@ -74,7 +88,8 @@ def main() -> int:
             def error(self, msg):
                 warnings.append(str(msg))
 
-        cookies_path = _find_cookies_path()
+        temp_cookies = _temp_cookies_file()
+        cookies_path = temp_cookies or _find_cookies_path()
         base_opts = {
             'quiet': True,
             'no_warnings': False,
@@ -120,6 +135,9 @@ def main() -> int:
         result["cookies_invalid"] = any("no longer valid" in w for w in warnings)
     except Exception:
         pass
+    finally:
+        if temp_cookies:
+            os.unlink(temp_cookies)
 
     print(json.dumps(result))
     return 0
