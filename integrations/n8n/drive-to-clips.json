@@ -291,23 +291,28 @@
     {
       "id": "152a968a-9bf7-5694-9000-755b7af794cb",
       "name": "Download video",
-      "type": "n8n-nodes-base.googleDrive",
-      "typeVersion": 3,
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
       "position": [
         1820,
         400
       ],
       "parameters": {
-        "authentication": "oAuth2",
-        "resource": "file",
-        "operation": "download",
-        "fileId": {
-          "__rl": true,
-          "mode": "id",
-          "value": "={{ $('Oldest video').first().json.id }}"
-        },
-        "options": {}
+        "method": "GET",
+        "url": "=https://www.googleapis.com/drive/v3/files/{{ $('Oldest video').first().json.id }}?alt=media&supportsAllDrives=true",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {
+          "timeout": 3600000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
       },
+      "notes": "Streams to disk. The Google Drive node would load the whole video into memory.",
       "retryOnFail": true,
       "maxTries": 5,
       "waitBetweenTries": 5000,
@@ -329,7 +334,12 @@
         "contentType": "binaryData",
         "inputDataFieldName": "data",
         "options": {
-          "timeout": 3600000
+          "timeout": 3600000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
         }
       },
       "retryOnFail": true,
@@ -602,7 +612,7 @@
       ],
       "parameters": {
         "method": "POST",
-        "url": "={{ $('Settings').first().json.api_base }}/api/jobs/{{ $('Start job').first()?.json?.job_id ?? 'none' }}/cancel",
+        "url": "={{ $('Settings').first().json.api_base }}/api/jobs/{{ $('Start job').isExecuted ? $('Start job').first(0)?.json?.job_id ?? 'none' : 'none' }}/cancel",
         "options": {
           "response": {
             "response": {

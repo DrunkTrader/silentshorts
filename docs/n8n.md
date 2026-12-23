@@ -111,8 +111,8 @@ file.
    YouTube credential in `Upload to YouTube` and `Read back visibility`. Publish
    (activate) the workflow.
 2. **Drive to clips**: open `Settings` and paste the links of the four folders (in
-   Drive: right click, Share, Copy link). Pick the Drive credential in the five
-   Google Drive nodes. Publish the workflow.
+   Drive: right click, Share, Copy link). Pick the Drive credential in the four
+   Google Drive nodes and in `Download video`. Publish the workflow.
 
 `Settings` is the only node to edit:
 
@@ -145,6 +145,9 @@ such videos in the folder.
 - **No duplicates.** A video whose clips are in the queue is not processed again:
   put back in the input folder, it goes straight to done. To clip it again on
   purpose, upload a copy.
+- **Failed uploads** stay in the queue as failed, with the reason. They are not
+  retried by themselves, because YouTube may have received the video: check the
+  channel, then press Retry.
 - **Restarts.** The waiting survives a restart of n8n. If n8n stops in the middle
   of a download, the video stays in processing: move it back to input.
 - **Why not the Google Drive Trigger node.** It reports only files created since
@@ -180,6 +183,3 @@ private, and you change it in YouTube Studio.
 | A video stays in processing | Look under Executions. If no run is waiting for it, move it back to input |
 | `the job took too long` | Raise `job_timeout_hours` |
 | Clips have no time | The run's message says why: uploads are off, or no free slot in 60 days |
-
-To check a new n8n version without Google, `integrations/n8n/e2e/fake_google.py`
-stands in for the Drive and YouTube servers.

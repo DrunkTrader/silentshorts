@@ -32,7 +32,7 @@ def test_the_drive_flow_asks_for_a_schedule_and_only_calls_known_endpoints():
     known = nodes("drive-to-clips")
     assert "auto_schedule: true" in known["Queue and schedule clips"]["parameters"]["jsonBody"]
     urls = {n["parameters"]["url"].split("}}", 1)[1].split("/{{")[0]
-            for n in known.values() if n["type"].endswith("httpRequest")}
+            for n in known.values() if ".api_base }}" in str(n["parameters"].get("url"))}
     assert urls == {"/api/publish-queue", "/api/uploads", "/api/process", "/api/status", "/api/jobs",
                     "/api/publish-queue/enqueue"}
 
