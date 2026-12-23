@@ -95,6 +95,8 @@ def detail_text(item: dict, local) -> str:
         out.append(f"Upload at: {local(item['publish_at'])}")
     owned = "set for this video" if item["privacy"] else "follows the default"
     out.append(f"Visibility: {item['effective_privacy']} ({owned})")
+    if item["channel_title"]:
+        out.append(f"Channel: {item['channel_title']}")
     if item["source"]["name"]:
         out.append(f"From: {item['source']['kind']} {item['source']['name']}")
     if item["state"] == "failed":

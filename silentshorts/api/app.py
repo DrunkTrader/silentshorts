@@ -774,12 +774,34 @@ async def _wait_for_gpu():
         waited += GPU_WAIT_SECONDS
 
 
+_bot_task = None
+
+
+def start_queue() -> None:
+    """Start the Telegram bot, which owns the publish queue; without a bot the queue,
+    its upload scheduler and the Drive watcher run alone, once a Google account or an
+    upload webhook (n8n) is set up. Does nothing when they already run."""
+    global _bot_task
+    if _bot_task and not _bot_task.done():
+        return
+    _bot_task = None
+    from silentshorts.integrations import google_accounts
+    if not (os.environ.get("TELEGRAM_INTAKE_TOKEN") or os.environ.get("N8N_UPLOAD_WEBHOOK_URL")
+            or google_accounts.connected()):
+        return
+    from silentshorts.integrations import telegram_bot
+    if telegram_bot.queue_only(os.environ):
+        _bot_task = asyncio.create_task(telegram_bot.run_queue_only(lambda: not _stopping))
+    elif os.environ.get("TELEGRAM_INTAKE_TOKEN") and features.enabled("telegram"):
+        _bot_task = asyncio.create_task(telegram_bot.run_from_env(is_active=lambda: not _stopping))
+
+
 def _busy() -> bool:
     """Work a restart would interrupt: a job, an edit or an upload to YouTube."""
     from silentshorts.integrations import publish_queue
     return (any(j.get('status') in ('queued', 'processing') for j in jobs.values())
             or any(lock.locked() for locks in (_rerender_locks, _scenes_locks) for lock in locks.values())
-            or publish_queue.uploading())
+            or publish_queue.working())
 
 
 def _flag_stop_signals():
@@ -1525,19 +1547,11 @@ async def lifespan(app: FastAPI):
     asyncio.create_task(idle.watch(_busy))
     # Videos dropped in the import folder join the library.
     asyncio.create_task(_slot_import_folder(*_slot_dirs()[:2]))
-    # The intake bot owns the publish queue; without a bot the queue and its upload
-    # scheduler run alone when an upload webhook (n8n) is configured.
-    bot_task = None
-    if os.environ.get("TELEGRAM_INTAKE_TOKEN") or os.environ.get("N8N_UPLOAD_WEBHOOK_URL"):
-        from silentshorts.integrations import telegram_bot
-        if telegram_bot.queue_only(os.environ):
-            bot_task = asyncio.create_task(telegram_bot.run_queue_only(lambda: not _stopping))
-        elif os.environ.get("TELEGRAM_INTAKE_TOKEN") and features.enabled("telegram"):
-            bot_task = asyncio.create_task(telegram_bot.run_from_env(is_active=lambda: not _stopping))
+    start_queue()
     yield
     # Cleanup (optional: cancel worker)
-    if bot_task:
-        bot_task.cancel()
+    if _bot_task:
+        _bot_task.cancel()
 
 app = FastAPI(lifespan=lifespan)
 app.add_middleware(idle.Activity)
@@ -2495,6 +2509,8 @@ from silentshorts.api.routes import source_media as _source_media  # noqa: E402
 app.include_router(_source_media.router)
 from silentshorts.api.routes import publish_queue as _publish_queue  # noqa: E402
 app.include_router(_publish_queue.router)
+from silentshorts.api.routes import google as _google  # noqa: E402
+app.include_router(_google.router)
 from silentshorts.api.routes import process as _process  # noqa: E402
 app.include_router(_process.router)
 from silentshorts.api.routes import tweet_card as _tweet_card  # noqa: E402

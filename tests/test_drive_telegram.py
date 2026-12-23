@@ -11,7 +11,8 @@ from test_publish_queue import CHAT, CLIP, HOOK, JOB, NOW0, UUID, Rig, api, key,
 from test_telegram_queue import press, say, sent, shown, toast
 
 FOLDER = "1AbC_def-9"
-SRC = {"kind": "drive", "name": "holiday.mp4", "drive_file_id": "f1", "drive_folder_id": FOLDER}
+SRC = {"kind": "drive", "name": "holiday.mp4", "drive_file_id": "f1", "drive_folder_id": FOLDER,
+       "drive_account": "acc1"}
 
 
 @pytest.fixture(autouse=True)
@@ -74,8 +75,8 @@ def test_settings_accept_either_key(rig):
 
 
 # --- /drive -----------------------------------------------------------------------
-def test_drive_settings_are_saved_and_offered_to_the_workflow(rig):
-    assert pq.view()["drive_job"] == {}
+def test_drive_settings_are_saved_for_the_next_videos(rig):
+    assert rig.bot.drive_job_options() == {}
     say(rig, "/drive")
     text, buttons = shown(rig)
     assert text.startswith("Google Drive videos:") and "YouTube privacy" not in text
@@ -86,7 +87,7 @@ def test_drive_settings_are_saved_and_offered_to_the_workflow(rig):
     press(rig, "go", mid=7)
     assert toast(rig) == "Saved."
     assert not [c for c in rig.calls if c.url.path == "/api/process"]   # nothing is started
-    job = pq.view()["drive_job"]
+    job = rig.bot.drive_job_options()
     assert job["layouts"] == "tweet_card" and job["target_clips"] == "5"
     say(rig, "/drive")
     assert "Layout: tweet card" in shown(rig)[0]
@@ -101,15 +102,6 @@ def test_a_preset_with_split_screen_does_not_leak_into_drive_videos(rig):
 
 
 # --- notices ----------------------------------------------------------------------
-def test_the_chat_hears_about_a_drive_video(rig):
-    run(pq.drive_report({"state": "processing", "current": "a.mp4", "notify": True}))
-    run(pq.drive_report({"state": "error", "current": "a.mp4", "error": "no clips were found", "notify": True}))
-    said = rig.sent_text()
-    assert "Making clips from a.mp4" in said[0] and "no clips were found" in said[1]
-    run(pq.drive_report({"state": "processing", "current": "a.mp4"}))   # the rclone watcher stays quiet
-    assert len(rig.sent_text()) == 2
-
-
 def test_new_clips_link_to_their_drive_folder_and_say_what_is_missing(rig):
     add(rig, 2, drive_copies=2)
     assert f"https://drive.google.com/drive/folders/{FOLDER}" in rig.sent_text()[-1]
@@ -164,7 +156,7 @@ def test_an_uploaded_clip_frees_its_file(rig):
 def states(rig, *names):
     for i, name in enumerate(names):
         rig.bot.data["clips"][key(i)]["state"] = name
-    return [f["folder_id"] for f in pq.drive_cleanup()["folders"]]
+    return [f["folder_id"] for f in pq.drive_cleanup()]
 
 
 def test_a_folder_is_cleaned_only_when_its_video_is_published(rig):
@@ -182,16 +174,18 @@ def test_two_videos_with_one_name_are_separate(rig):
     assert states(rig, "uploaded") == [FOLDER]
 
 
-def test_clean_up_is_reported_once(api, rig):
-    client, _ = api
+def test_clean_up_is_reported_once(rig):
     add(rig, 1)
     states(rig, "uploaded")
-    assert client.get("/api/publish-queue/drive-cleanup").json() == {
-        "folders": [{"folder_id": FOLDER, "name": "holiday.mp4"}]}
-    assert client.post("/api/publish-queue/drive-cleaned", json={"folder_id": FOLDER}).json() == {"ok": True}
-    assert "holiday.mp4 is published" in rig.sent_text()[-1]
-    assert client.get("/api/publish-queue/drive-cleanup").json() == {"folders": []}
-    assert client.post("/api/publish-queue/drive-cleaned", json={"folder_id": FOLDER}).status_code == 404
+    assert pq.drive_cleanup() == [{"folder_id": FOLDER, "name": "holiday.mp4", "account": "acc1"}]
+    run(pq.drive_cleaned(FOLDER))
+    assert "holiday.mp4 is published" in rig.sent_text()[-1] and pq.drive_cleanup() == []
+
+
+def test_a_clip_unscheduled_from_the_scheduled_list_stays_protected(rig):
+    add(rig, 1, auto_schedule=True)
+    press(rig, f"qx:{key()}")
+    assert pq.get_item(key())["state"] == "pending" and keeps(rig)["0"] == 1464
 
 
 def test_clips_without_a_folder_are_never_cleaned(rig):
@@ -207,13 +201,13 @@ def test_a_folder_id_is_checked(rig, bad):
 
 def test_enqueue_over_http_carries_the_folder(api, rig):
     client, _ = api
-    client.post("/api/publish-queue/enqueue", json={"job_id": UUID, "source": SRC, "drive_copies": 2})
+    client.post("/api/publish-queue/enqueue", json={"job_id": UUID, "source": SRC})
     assert {i["source"]["drive_folder_id"] for i in client.get("/api/publish-queue").json()["items"]} == {FOLDER}
 
 
 def test_help_fits_in_one_message_and_names_the_commands():
     assert len(tb.HELP + tb.NO_UPLOAD) < 4096
-    assert "/slots" in tb.HELP and "/drive" in tb.HELP
+    assert all(f"/{name}" in tb.HELP for name, _ in tb.MENU)
 
 
 assert sent and HOOK   # helpers shared with the other queue tests

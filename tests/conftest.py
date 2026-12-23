@@ -21,6 +21,12 @@ def _scrub_env(monkeypatch):
             monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_google_accounts(monkeypatch, tmp_path_factory):
+    """Never read or write the accounts this computer is signed in to."""
+    monkeypatch.setenv("GOOGLE_ACCOUNTS_DIR", str(tmp_path_factory.mktemp("google")))
+
+
 @pytest.fixture(scope="module")
 def main():
     """``main`` importable without the heavy ML stack (see main_harness)."""

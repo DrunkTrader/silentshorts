@@ -59,9 +59,7 @@ async def publish_queue_enqueue(request: Request):
     clips = ((status.get("result") or {}).get("clips")) or []
     try:
         return await _pq.enqueue(job_id, body.get("source"), clips,
-                                 auto_schedule=body.get("auto_schedule") is True,
-                                 drive_copies=body.get("drive_copies")
-                                 if isinstance(body.get("drive_copies"), int) else None)
+                                 auto_schedule=body.get("auto_schedule") is True)
     except _pq.QueueError as e:
         raise _queue_error(e) from None
 
@@ -71,24 +69,7 @@ async def publish_queue_drive_status(request: Request):
     _queue_guard()
     body = await _queue_body(request)
     try:
-        return await _pq.drive_report(body)
-    except _pq.QueueError as e:
-        raise _queue_error(e) from None
-
-
-@router.get("/api/publish-queue/drive-cleanup")
-async def publish_queue_drive_cleanup():
-    """The Drive folders of published videos, for n8n to move to the trash."""
-    _queue_guard()
-    return _pq.drive_cleanup()
-
-
-@router.post("/api/publish-queue/drive-cleaned")
-async def publish_queue_drive_cleaned(request: Request):
-    _queue_guard()
-    body = await _queue_body(request)
-    try:
-        return await _pq.drive_cleaned(body)
+        return _pq.drive_status(body)
     except _pq.QueueError as e:
         raise _queue_error(e) from None
 

@@ -56,7 +56,7 @@ def test_item_view_normalises_a_bot_record():
     assert item["effective_privacy"] == "unlisted" and item["category_id"] == "22"
     assert item["youtube_url"] == "https://youtu.be/X" and item["forced_private"] is True
     assert item["source"] == {"kind": "drive", "name": "a.mp4", "drive_file_id": None,
-                              "drive_output_path": "o/a/1.mp4", "drive_folder_id": None}
+                              "drive_output_path": "o/a/1.mp4", "drive_folder_id": None, "drive_account": None}
     assert item["video_url"] == "https://x/y.mp4" and item["tags"] == []
 
 
@@ -610,7 +610,8 @@ def test_telegram_clip_without_a_drive_path_does_not_try_drive(rig, monkeypatch)
 
 def test_settings_and_drive_status(rig):
     assert pq.settings() == {"default_privacy": "private", "daily_cap": 6, "uploads_today": 0,
-                             "forced_private_seen": False, "slots": ["09:00", "14:00", "19:00"]}
+                             "forced_private_seen": False, "slots": ["09:00", "14:00", "19:00"],
+                             "channels": [], "default_channel": None}
     assert pq.view()["drive"]["state"] == "idle" and pq.view()["drive"]["last_sync"] is None
     assert pq.drive_status({"state": "processing", "current": "a.mp4"}) == {"ok": True}
     d = pq.view()["drive"]
@@ -690,8 +691,9 @@ def test_enqueue_list_patch_settings_round_trip(api, rig):
     assert client.post("/api/publish-queue/enqueue", json=body).json() == {"added": 0}
     listing = client.get("/api/publish-queue").json()
     assert [i["id"] for i in listing["items"]] == [f"{UUID}:0", f"{UUID}:1"]
-    assert set(listing) == {"items", "settings", "drive", "drive_job"}
+    assert set(listing) == {"items", "settings", "drive"}
     assert set(listing["items"][0]) == {
+        "channel", "channel_title",
         "id", "job_id", "clip_index", "title", "description", "tags", "category_id", "language",
         "privacy", "effective_privacy", "publish_at", "state", "youtube_url", "forced_private",
         "requested_privacy", "error", "attempts", "source", "video_url"}

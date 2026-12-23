@@ -68,8 +68,14 @@ in a group, list the members' user ids too).
 - `/slots` shows the times of day queued clips go to YouTube, one clip each;
   `/slots 09:00 14:00 19:00` changes them (`TELEGRAM_TIMEZONE`), `/slots default`
   goes back to `PUBLISH_SLOTS`. Clips that already have a time keep it.
+- `/channel` picks the YouTube channel new uploads go to, when more than one is
+  connected ([google.md](google.md)). Clips that already have a time keep theirs; the
+  📺 button in `/queue` changes one clip.
+- `/input` lists the videos in the Google Drive input folder; a tap opens the settings
+  panel for that one video, and Start queues it ahead of the others. It also turns
+  automatic mode on or off.
 - `/drive` opens the settings panel for videos from the Google Drive input folder
-  ([n8n.md](n8n.md)): the same options, Tweet Card details included, without split
+  ([google.md](google.md)): the same options, Tweet Card details included, without split
   screen, timestamps and privacy. Save applies it from the next video on.
 - A Drive clip has no message of its own, so the bot writes when it is on YouTube
   or its upload failed.
