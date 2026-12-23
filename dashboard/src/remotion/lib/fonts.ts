@@ -39,6 +39,16 @@ export const antonFontFace = `
 }
 `;
 
+/** Archivo Black (bundled, SIL OFL): the Tweet Card's captions. */
+export const archivoBlackFontFace = `
+@font-face {
+  font-family: 'Archivo Black';
+  src: url('${staticFile("fonts/ArchivoBlack-Regular.ttf")}') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+}
+`;
+
 /**
  * Hook typefaces: CSS family + share of the 90% box width used as font size.
  * Must mirror hooks.py HOOK_FONTS.
@@ -62,6 +72,7 @@ export const SUBTITLE_FONTS: Record<string, string> = {
   "Courier New": "'Courier New', Courier, monospace",
   Anton: `'${ANTON_FONT_FAMILY}', Impact, sans-serif`,
   "Montserrat ExtraBold": `'${MONTSERRAT_FONT_FAMILY}', 'Montserrat', sans-serif`,
+  "Archivo Black": "'Archivo Black', 'Arial Black', sans-serif",
 };
 
 export function getFontStack(fontFamily: string): string {

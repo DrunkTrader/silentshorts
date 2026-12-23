@@ -9,6 +9,10 @@ import { apiFetch, apiJson } from '../lib/api';
 import { useShortcuts, useDialog } from '../lib/shortcuts';
 import ShortcutHelp from './ShortcutHelp';
 import WaveformPicker from './WaveformPicker';
+import EditPreview from './EditPreview';
+import SegmentedControl from './ui/SegmentedControl';
+import { PREVIEW_FPS, toFrame, totalOf } from '../lib/editPreview';
+import { useEditPreview } from '../lib/useEditPreview';
 
 // Full-screen clip editor: shows WHICH source segments a clip was cut from,
 // lets the user trim/extend/split/reorder them (word-snapped), and re-renders
@@ -22,10 +26,6 @@ const HIDE_SOURCE_KEY = 'silentshorts_editor_hide_source';
 
 // Words per memoised transcript slice. See TranscriptChunk for why this exists.
 const CHUNK_WORDS = 50;
-
-// Segment edges round-trip through 3 decimals, so coverage arithmetic needs a
-// hair of tolerance before it calls a millisecond sliver "not rendered".
-const COVERAGE_EPSILON = 0.02;
 
 const SEGMENT_COLORS = [
     'oklch(76% .17 50)',   // brass
@@ -41,10 +41,6 @@ function fmt(t) {
     const m = Math.floor(t / 60);
     const s = t - m * 60;
     return `${m}:${s.toFixed(1).padStart(4, '0')}`;
-}
-
-function totalOf(segments) {
-    return segments.reduce((acc, s) => acc + (s.end - s.start), 0);
 }
 
 function editorReducer(state, action) {
@@ -108,7 +104,7 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
     // Framing override: 'auto' (classifier) | 'full' (whole frame) | 'track'.
     const [framing, setFraming] = useState('auto');
     const [renderedFraming, setRenderedFraming] = useState('auto');
-    // The recipe of the currently RENDERED preview (playhead maps onto it).
+    // The recipe of the last rendered file.
     const [renderedSegments, setRenderedSegments] = useState(null);
     const [previewUrl, setPreviewUrl] = useState(null);
     const [rendering, setRendering] = useState(false);
@@ -138,6 +134,10 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
     useDialog(dialogRef, !helpOpen, !!edl || !!loadError);
 
     const videoRef = useRef(null);
+    const playerRef = useRef(null);
+    // Which program monitor the user asked for: 'live', 'file', or null for the
+    // live one while there are unrendered edits and the file otherwise.
+    const [view, setView] = useState(null);
     const sourceRef = useRef(null);
     // A job that kept only padded pieces of its source serves the piece that
     // holds the clip: the monitor's time 0 is the piece's start in the source.
@@ -460,158 +460,46 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
         window.addEventListener('pointercancel', onGhostUp);
     };
 
-    // ---- what of this edit the rendered file can already show ---------------
-    // The rendered file IS renderedSegments cut and concatenated in order (see
-    // perform_recut), so any instant of source still inside one of those ranges
-    // exists in the file and can be played straight from it. That is why a cut
-    // that only REMOVES material stays previewable: every frame it keeps was
-    // already rendered. Only material the last render never saw is missing, and
-    // that is what turns red.
-    const coverage = useMemo(() => {
-        if (!segments.length) return [];
-        // A framing change invalidates the whole file even where the ranges
-        // still line up: the crop baked into those frames is not what will
-        // come out.
-        if (!renderedSegments || framing !== renderedFraming) {
-            return [{ start: 0, end: totalOf(segments), rendered: null }];
-        }
-        const spans = [];
-        let clipAcc = 0;
-        for (const seg of segments) {
-            const segLen = seg.end - seg.start;
-            // Where this segment overlaps the rendered ones, and at what offset
-            // into the file each overlap lands.
-            const pieces = [];
-            let renAcc = 0;
-            for (const r of renderedSegments) {
-                const lo = Math.max(seg.start, r.start);
-                const hi = Math.min(seg.end, r.end);
-                if (hi - lo > COVERAGE_EPSILON) {
-                    pieces.push({ lo, hi, rendered: renAcc + (lo - r.start) });
-                }
-                renAcc += r.end - r.start;
-            }
-            pieces.sort((a, b) => a.lo - b.lo);
+    // ---- the live preview of the edit ----------------------------------------
+    // Plays the clean clip and the source straight from disk, so every edit is
+    // visible before it is rendered. A trim drag reaches it when it lands.
+    const live = useEditPreview({
+        jobId, clipIndex, edl, framing, segments: state.pendingBase || segments, captions: reapplyCaptions,
+    });
+    const showLive = !!live.composition && (view ? view === 'live' : dirty);
+    // The file only shares the clip's timeline while nothing has been edited.
+    const fileInSync = !showLive && !dirty;
 
-            let cursor = seg.start;
-            for (const piece of pieces) {
-                // A source range reused twice by the render would overlap here;
-                // first one wins rather than emitting the same clip time twice.
-                const lo = Math.max(piece.lo, cursor);
-                if (piece.hi - lo <= COVERAGE_EPSILON) continue;
-                if (lo - cursor > COVERAGE_EPSILON) {
-                    spans.push({
-                        start: clipAcc + (cursor - seg.start),
-                        end: clipAcc + (lo - seg.start),
-                        rendered: null,
-                    });
-                }
-                spans.push({
-                    start: clipAcc + (lo - seg.start),
-                    end: clipAcc + (piece.hi - seg.start),
-                    rendered: piece.rendered + (lo - piece.lo),
-                });
-                cursor = piece.hi;
-            }
-            if (seg.end - cursor > COVERAGE_EPSILON) {
-                spans.push({
-                    start: clipAcc + (cursor - seg.start),
-                    end: clipAcc + segLen,
-                    rendered: null,
-                });
-            }
-            clipAcc += segLen;
-        }
-        return spans;
-    }, [segments, renderedSegments, framing, renderedFraming]);
+    const playheadRef = useRef(0);
+    playheadRef.current = playhead;
+    // Where the player opens: at the playhead, read once each time it is shown.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const openFrame = useMemo(() => toFrame(playheadRef.current), [showLive]);
 
-    const missingSeconds = useMemo(() => coverage.reduce(
-        (acc, sp) => (sp.rendered === null ? acc + (sp.end - sp.start) : acc), 0), [coverage]);
+    // The player behind the few <video> members the transport uses.
+    const lastFrameRef = useRef(0);
+    lastFrameRef.current = (live.composition?.frames || 1) - 1;
+    const playerMonitor = useMemo(() => ({
+        get paused() { return !playerRef.current?.isPlaying(); },
+        get duration() { return lastFrameRef.current / PREVIEW_FPS; },
+        get currentTime() { return (playerRef.current?.getCurrentFrame() || 0) / PREVIEW_FPS; },
+        set currentTime(t) { playerRef.current?.seekTo(Math.max(0, Math.min(lastFrameRef.current, toFrame(t)))); },
+        play() { playerRef.current?.play(); return Promise.resolve(); },
+        pause() { playerRef.current?.pause(); },
+    }), []);
 
-    // Half-open [start, end), so a position exactly on a seam belongs to the
-    // span that STARTS there — otherwise the playhead reads as being on the next
-    // segment while the picture is still the tail of the previous one. The
-    // epsilon only absorbs rounding on the way in; the very end of the clip
-    // falls back to the last span.
-    const spanIndexAt = useCallback((t) => {
-        const i = coverage.findIndex((sp) => t >= sp.start - COVERAGE_EPSILON && t < sp.end);
-        return i >= 0 ? i : coverage.length - 1;
-    }, [coverage]);
-
-    const clipToRendered = useCallback((t) => {
-        const sp = coverage[spanIndexAt(t)];
-        if (!sp || sp.rendered === null) return null;
-        const offset = Math.max(0, Math.min(t - sp.start, sp.end - sp.start));
-        return sp.rendered + offset;
-    }, [coverage, spanIndexAt]);
-
-    // Used when the native <video> controls are dragged: the file's own time
-    // has to come back onto the clip's timeline.
-    const renderedToClip = useCallback((r) => {
-        for (const sp of coverage) {
-            if (sp.rendered === null) continue;
-            const end = sp.rendered + (sp.end - sp.start);
-            if (r >= sp.rendered - COVERAGE_EPSILON && r <= end + COVERAGE_EPSILON) {
-                return sp.start + (r - sp.rendered);
-            }
-        }
-        return null;
-    }, [coverage]);
-
-    const hasCovered = useMemo(
-        () => coverage.some((sp) => sp.rendered !== null), [coverage]);
-
-    // Keep the playhead out of red. Stopping at the edge is the whole point:
-    // inside one there is no frame to show, so a handle that could sit there
-    // would just be a handle pointing at nothing. Runs of adjacent red spans
-    // (one segment ending unrendered, the next starting unrendered) are treated
-    // as a single wall.
-    // ``path`` distinguishes a drag from a click. Dragging is continuous motion,
-    // so a wall anywhere BETWEEN the two positions stops it — checking only the
-    // destination lets a fast flick tunnel clean through the red. A click is
-    // "go here", so it only has to land somewhere legal.
-    const clampToCovered = useCallback((t, from, { path = false } = {}) => {
-        if (!hasCovered) return t;                      // nothing to stay inside
-        const forward = t >= from;
-
-        let wall = null;
-        if (path) {
-            wall = forward
-                ? coverage.find((sp) => sp.rendered === null
-                    && sp.end > from + COVERAGE_EPSILON && sp.start < t - COVERAGE_EPSILON)
-                : [...coverage].reverse().find((sp) => sp.rendered === null
-                    && sp.start < from - COVERAGE_EPSILON && sp.end > t + COVERAGE_EPSILON);
-        }
-        if (!wall) {
-            const sp = coverage[spanIndexAt(t)];
-            if (!sp || sp.rendered !== null) return t;
-            wall = sp;
-        }
-
-        // Grow it across any neighbouring uncovered spans: one segment ending
-        // unrendered next to another starting unrendered is one wall, not two.
-        let lo = coverage.indexOf(wall);
-        let hi = lo;
-        while (lo > 0 && coverage[lo - 1].rendered === null) lo -= 1;
-        while (hi < coverage.length - 1 && coverage[hi + 1].rendered === null) hi += 1;
-        // A millisecond inside the green, so the position still resolves to the
-        // covered span rather than to the wall it is touching.
-        const near = Math.max(0, coverage[lo].start - 0.001);
-        const far = coverage[hi].end;
-        const hasBefore = lo > 0;
-        const hasAfter = hi < coverage.length - 1;
-
-        if (forward) return hasBefore ? near : (hasAfter ? far : t);
-        return hasAfter ? far : (hasBefore ? near : t);
-    }, [coverage, hasCovered, spanIndexAt]);
-
-    // An edit can leave the handle standing where the file no longer reaches.
     useEffect(() => {
-        setPlayhead((t) => {
-            const clamped = clampToCovered(t, t);
-            return clamped === t ? t : clamped;
-        });
-    }, [clampToCovered]);
+        const player = playerRef.current;
+        if (!showLive || !player) return undefined;
+        const onFrame = (e) => {
+            if (dragRef.current?.kind !== 'scrub') setPlayhead(e.detail.frame / PREVIEW_FPS);
+        };
+        player.addEventListener('frameupdate', onFrame);
+        return () => player.removeEventListener('frameupdate', onFrame);
+    }, [showLive]);
+
+    // An edit can leave the playhead past the new end of the clip.
+    useEffect(() => { setPlayhead((t) => Math.min(t, total)); }, [total]);
 
     // ---- scrubbing the clip track ------------------------------------------
     // Clip time -> source time, walking the segment list. Same reasoning as the
@@ -629,89 +517,33 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
         return last ? last.end : 0;
     }, [segments]);
 
-    // Which coverage span the rendered file is playing through.
-    const playSpanRef = useRef(0);
-
-    // Walk the assembly while the file plays. Everything covered 1:1 (nothing
-    // pending) short-circuits to the old behaviour: no jumps, no bookkeeping.
-    // Reaching a boundary the file cannot cross snaps currentTime BACK onto it:
-    // the frame left on screen is the endpoint itself, not the overshoot.
-    const stepPlayback = useCallback((v) => {
-        if (dragRef.current?.kind === 'scrub') return;   // seeks report a frame late
-        if (!dirty) { setPlayhead(v.currentTime); return; }
-
-        let i = playSpanRef.current;
-        let sp = coverage[i];
-        if (!sp) return;
-
-        const spEnd = sp.rendered !== null ? sp.rendered + (sp.end - sp.start) : null;
-        if (spEnd !== null && v.currentTime < spEnd - COVERAGE_EPSILON) {
-            setPlayhead(sp.start + (v.currentTime - sp.rendered));
-            return;
-        }
-
-        // Past the end of this span: move on to the next one.
-        i += 1;
-        const next = coverage[i];
-        if (!next || next.rendered === null) {
-            // Nothing to show past this edge until it is rendered, so stop ON
-            // the edge rather than pretending.
-            v.pause();
-            if (spEnd !== null) { try { v.currentTime = spEnd; } catch { /* not seekable yet */ } }
-            setPlayhead(next ? next.start : totalOf(segments));
-            if (next) playSpanRef.current = i;
-            return;
-        }
-        playSpanRef.current = i;
-        setPlayhead(next.start);
-        try { v.currentTime = next.rendered; } catch { /* not seekable yet */ }
-    }, [coverage, dirty, segments]);
-
-    const onClipTimeUpdate = useCallback((e) => stepPlayback(e.target), [stepPlayback]);
-
-    // timeupdate fires ~4 times a second, which let playback overshoot a
-    // trimmed endpoint by up to a quarter of a second before pausing — the
-    // exact boundary is what an end trim is being judged against (issue #73).
-    // While the file plays, this loop enforces it every frame instead.
+    // timeupdate fires ~4 times a second; following the file every frame keeps
+    // the playhead smooth.
     const playRafRef = useRef(0);
     const stopPlayLoop = useCallback(() => {
         if (playRafRef.current) cancelAnimationFrame(playRafRef.current);
         playRafRef.current = 0;
     }, []);
+    const followFile = useCallback(() => {
+        const v = videoRef.current;
+        if (v && fileInSync && dragRef.current?.kind !== 'scrub') setPlayhead(v.currentTime);
+    }, [fileInSync]);
     const startPlayLoop = useCallback(() => {
         stopPlayLoop();
         const tick = () => {
             const v = videoRef.current;
             if (!v || v.paused || v.ended) { playRafRef.current = 0; return; }
-            stepPlayback(v);
+            followFile();
             playRafRef.current = requestAnimationFrame(tick);
         };
         playRafRef.current = requestAnimationFrame(tick);
-    }, [stepPlayback, stopPlayLoop]);
+    }, [followFile, stopPlayLoop]);
     useEffect(() => stopPlayLoop, [stopPlayLoop]);
-
-    // The native controls scrub the FILE; bring that back onto the clip.
-    const onClipSeeked = useCallback((e) => {
-        if (!dirty || dragRef.current?.kind === 'scrub') return;
-        const t = renderedToClip(e.target.currentTime);
-        if (t === null) return;   // landed on material this edit dropped
-        setPlayhead(t);
-        playSpanRef.current = spanIndexAt(t);
-    }, [dirty, renderedToClip, spanIndexAt]);
-
-    // Refuse to roll from a span the file cannot show — same reason as above.
-    const onClipPlay = useCallback((e) => {
-        if (dirty) {
-            const sp = coverage[playSpanRef.current];
-            if (sp && sp.rendered === null) { e.target.pause(); return; }
-        }
-        startPlayLoop();
-    }, [coverage, dirty, startPlayLoop]);
 
     const onScrubMove = useCallback((e) => {
         const d = dragRef.current;
         if (!d || d.kind !== 'scrub') return;
-        d.apply(d.at(e.clientX), { path: true });
+        d.apply(d.at(e.clientX));
     }, []);
 
     const onScrubUp = useCallback(() => {
@@ -734,21 +566,11 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
         // length), so positions clamp to the clip's own end, not the track's.
         const at = (clientX) => Math.max(0, Math.min(
             total, ((clientX - rect.left) / rect.width) * clipTrackSeconds));
-        // Direction of travel decides which wall a red span stops you at, so it
-        // has to be the last APPLIED position, not the one at pointerdown.
-        let last = playhead;
-        const apply = (raw, { path = false } = {}) => {
-            const t = clampToCovered(raw, last, { path });
-            last = t;
+        const apply = (t) => {
             setPlayhead(t);
-            // Not "is the file stale" but "does the file hold THIS instant" —
-            // which is what keeps a trim navigable without a re-render.
-            const r = clipToRendered(t);
-            playSpanRef.current = spanIndexAt(t);
-            if (r !== null && videoRef.current) {
-                try { videoRef.current.currentTime = r; } catch { /* not seekable yet */ }
-            }
-            // The source is the only picture available where the file has none.
+            // The old file cannot show an edited timeline: go back to the preview.
+            if (!showLive && dirty) setView(null);
+            try { (showLive ? playerMonitor : videoRef.current).currentTime = t; } catch { /* not seekable yet */ }
             if (sourceOpen) seekSource(clipToSource(t));
         };
 
@@ -832,6 +654,7 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
             const data = await res.json();
             setRenderedSegments(data.recipe.segments.map((s) => ({ ...s })));
             setRenderedFraming(data.framing || 'auto');
+            setView(null);
             setFraming(data.framing || 'auto');
             dispatch({ type: 'init', segments: data.recipe.segments.map((s) => ({ ...s })) });
             setPreviewUrl(`${getApiUrl(data.new_video_url)}?t=${Date.now()}`);
@@ -851,7 +674,10 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
         else if (dirty) setConfirmClose(true);
         else onClose();
     };
-    const monitor = () => (monRef.current === 'source' && sourceOpen ? sourceRef.current : videoRef.current);
+    const monitor = () => {
+        if (monRef.current === 'source' && sourceOpen) return sourceRef.current;
+        return showLive ? playerMonitor : videoRef.current;
+    };
     const seekBy = (dt) => {
         const v = monitor();
         if (!v) return;
@@ -1000,6 +826,12 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
     // so dragging its handle visibly moved nothing (issue #73). Against the
     // rendered length, shortening the clip shortens the bar.
     const clipTrackSeconds = Math.max(total, totalOf(renderedSegments || []), 0.001);
+    const frameSize = live.composition?.size || { width: 1080, height: 1920 };
+    const previewNote = live.error
+        || (live.losesCard && 'part of this cut is outside the original clip: rendering it from the source drops the tweet card')
+        || (live.pending && 'finding the subject…')
+        || (live.estimated && 'framing is an estimate where the clip was never rendered; the render tracks every frame')
+        || null;
     let runningOffset = 0;
     const blocks = segments.map((s, i) => {
         const left = (runningOffset / clipTrackSeconds) * 100;
@@ -1352,41 +1184,44 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
                     className={`shrink-0 flex flex-col xl:min-h-0 gap-2 ${sourceOpen ? 'xl:w-[26rem] 2xl:w-[30rem]' : 'xl:shrink xl:flex-1'}`}>
                     <div className="flex items-center justify-between gap-2 shrink-0">
                         <p className="eyebrow">Program</p>
-                        {dirty && (
-                            <span className="badge-warn">
-                                {missingSeconds > COVERAGE_EPSILON
-                                    ? `${fmt(missingSeconds)} needs rendering`
-                                    : 'previewing the edit · re-render to keep it'}
-                            </span>
+                        {live.composition && (
+                            <div className="w-52 shrink-0"><SegmentedControl
+                                size="sm"
+                                options={[{ value: 'live', label: 'live preview' }, { value: 'file', label: 'last render' }]}
+                                value={showLive ? 'live' : 'file'}
+                                onChange={setView}
+                            /></div>
                         )}
                     </div>
                     <div className="h-[45vh] xl:h-auto xl:flex-1 min-h-0 flex items-center justify-center">
-                        <div className="h-full max-h-full aspect-[9/16] bg-black rounded-card border border-rule overflow-hidden">
-                            <video
-                                ref={videoRef}
-                                src={previewUrl}
-                                controls
-                                playsInline
-                                className="w-full h-full object-contain"
-                                onTimeUpdate={onClipTimeUpdate}
-                                onSeeked={onClipSeeked}
-                                onPlay={onClipPlay}
-                                onPause={stopPlayLoop}
-                            />
+                        <div className={`${frameSize.width >= frameSize.height ? 'w-full' : 'h-full'} max-h-full bg-black rounded-card border border-rule overflow-hidden`}
+                             style={{ aspectRatio: `${frameSize.width} / ${frameSize.height}` }}>
+                            {showLive ? (
+                                <EditPreview ref={playerRef} composition={live.composition} initialFrame={openFrame} />
+                            ) : (
+                                <video
+                                    ref={videoRef}
+                                    src={previewUrl}
+                                    controls
+                                    playsInline
+                                    className="w-full h-full object-contain"
+                                    onLoadedMetadata={(e) => { if (fileInSync) e.target.currentTime = playheadRef.current; }}
+                                    onTimeUpdate={followFile}
+                                    onPlay={startPlayLoop}
+                                    onPause={stopPlayLoop}
+                                />
+                            )}
                         </div>
                     </div>
+                    {showLive && previewNote && (
+                        <p className={`text-[11px] leading-relaxed shrink-0 ${live.error || live.losesCard ? 'text-warn' : 'text-muted'}`}>{previewNote}</p>
+                    )}
 
                     {/* clip track */}
                     <div className="shrink-0 select-none">
                         <div className="flex items-center justify-between mb-1.5 gap-3">
                             <p className="readout">CLIP · {fmt(total)}</p>
-                            {dirty && (
-                                <p className="readout truncate">
-                                    {missingSeconds > COVERAGE_EPSILON
-                                        ? `RED · ${fmt(missingSeconds)} NOT RENDERED YET`
-                                        : 'PREVIEWING THE EDIT'}
-                                </p>
-                            )}
+                            {dirty && <p className="readout truncate">EDITED · RE-RENDER TO KEEP IT</p>}
                         </div>
                         <div
                             ref={clipTrackRef}
@@ -1415,21 +1250,6 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
                                         style={{ background: SEGMENT_COLORS[i % SEGMENT_COLORS.length] }}
                                     />
                                 </div>
-                            ))}
-                            {/* Render status, as an NLE draws it: red is material the
-                                last render never saw, so there is no frame to show
-                                until it is rendered. Everything else plays straight
-                                out of the existing file. */}
-                            {dirty && coverage.map((sp, i) => (
-                                <div
-                                    key={i}
-                                    className={`absolute top-0 h-1 pointer-events-none ${
-                                        sp.rendered === null ? 'bg-danger' : 'bg-ok/50'}`}
-                                    style={{
-                                        left: `${(sp.start / clipTrackSeconds) * 100}%`,
-                                        width: `${((sp.end - sp.start) / clipTrackSeconds) * 100}%`,
-                                    }}
-                                />
                             ))}
                             {/* A handle, not a hairline: the same solid, grabbable
                                 shape the source track uses, so this reads as
@@ -1571,7 +1391,7 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
                             <label className="flex items-center justify-between cursor-pointer">
                                 <span className="text-xs lowercase text-ink2">re-apply captions after recut</span>
                                 <span className="relative inline-flex items-center">
-                                    <input type="checkbox" checked={reapplyCaptions} onChange={(e) => setReapplyCaptions(e.target.checked)} className="sr-only peer" />
+                                    <input type="checkbox" checked={reapplyCaptions} onChange={(e) => { setReapplyCaptions(e.target.checked); setView('live'); }} className="sr-only peer" />
                                     <span className="w-8 h-4 rounded-full bg-paper3 peer-checked:bg-brass transition-colors after:content-[''] after:absolute after:left-0.5 after:top-0.5 after:w-3 after:h-3 after:rounded-full after:bg-ink after:transition-transform peer-checked:after:translate-x-4" />
                                 </span>
                             </label>

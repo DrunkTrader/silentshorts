@@ -5,7 +5,10 @@ import sys
 
 from silentshorts.render.ffmpeg_utils import (video_encode_args, escape_filter_value, QUALITY,
                           METADATA_SCRUB, finished_before_crash)
+from silentshorts import features
 from silentshorts.render import gpu_decode
+from silentshorts.render import hinglish
+from silentshorts.render import profanity
 from silentshorts.render import timing
 from silentshorts.paths import PROJECT_ROOT
 
@@ -305,6 +308,15 @@ def auto_caption_style(preset=None):
     """AUTO_CAPTION_STYLE with a CAPTION_PRESETS look laid over it, when one is
     named (per job, AUTO_CAPTION_PRESET). Unknown names keep the default look."""
     return {**AUTO_CAPTION_STYLE, **CAPTION_PRESETS.get(str(preset or "").strip().lower(), {})}
+
+
+def auto_caption_transcript(transcript):
+    """The words the automatic captions burn; the stored transcript is never
+    changed. Hindi in Hinglish script gets Roman words and swear words are
+    starred, both with their timings kept."""
+    if features.enabled("hinglish"):
+        transcript = hinglish.for_captions(transcript, os.environ.get("HINDI_SCRIPT"))
+    return features.run("profanity_mask", profanity.mask_transcript, transcript, default=transcript)
 
 
 # Characters per line at font size 44, per font (Anton is condensed,

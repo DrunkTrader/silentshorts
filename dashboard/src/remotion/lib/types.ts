@@ -39,6 +39,13 @@ export interface SubtitleConfig {
   // Line budget, mirrors the burn's max_chars / max_duration.
   maxChars?: number;
   maxDurationMs?: number;
+  maxWords?: number;
+  // Distance from the bottom as a fraction of the frame, instead of `position`.
+  bottom?: number;
+  // Widest line as a share of the frame; the burn's side margins by default.
+  maxWidth?: number;
+  // Stretches where captions sit on the seam between two stacked speakers.
+  seams?: { startMs: number; endMs: number; at: number }[];
 }
 
 // --- Hook config ---

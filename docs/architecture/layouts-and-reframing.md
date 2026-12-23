@@ -229,3 +229,24 @@ Not exposed to MCP or the agent API.
 - **Persistence and watermark.** `recipe.split_slots` and `layout_ranges` are
   saved in `metadata.json`. Canonical files stay clean; the free plan is served
   the `wm_` copy via `_deliver`. Vertical (9:16) jobs only.
+
+## Live preview in the clip editor
+
+The editor plays an edit before it is rendered (`ClipEdit.tsx`, a Remotion
+`<Player>`): nothing is encoded. `lib/editPreview.js` splits the edit into spans
+with the rule `/api/clip/rerender` uses to pick its path.
+
+- Inside `canonical_range` with framing `auto`: the clean `<base>_clip_<n>.mp4`,
+  which is what the fast recut is cut from, so the picture is the delivered one.
+- Anything else: the source, cropped in CSS. `full` is exact. For `auto` and
+  `track`, `GET /api/clip/{job_id}/{index}/focus` looks at about one frame a
+  second for faces, so the crop is an estimate and the editor says so.
+- Captions are drawn live from `edl.preview.captions` (`api/live_preview.py`):
+  the look and words the re-render would burn.
+
+Keep the two sides in step: `RANGE_TOLERANCE`, `GENERAL_HEIGHT` and the safe
+zone are copied from `recut.py` and `reframe_v2.py`.
+
+A Tweet Card clip extended past its range, or given another framing, is
+re-rendered from the source without the card. The preview shows it without the
+card too, with a warning.

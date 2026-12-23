@@ -35,7 +35,6 @@ from silentshorts.render import hinglish
 from silentshorts.selection import twitch_signals
 from silentshorts.selection import heatmap_signals
 from silentshorts import features
-from silentshorts.render import profanity
 from silentshorts.selection import channel_signal, extra_signals, game_pin
 from silentshorts.selection import silent_copy
 from silentshorts.selection import silent_signals
@@ -1417,10 +1416,7 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
     try:
         from silentshorts.render import subtitles as _subs
         style = _subs.auto_caption_style(os.environ.get("AUTO_CAPTION_PRESET"))
-        # Hindi, Hinglish script: Roman words, same timings (the saved transcript stays Devanagari).
-        if features.enabled("hinglish"):
-            transcript = hinglish.for_captions(transcript, os.environ.get("HINDI_SCRIPT"))
-        transcript = features.run("profanity_mask", _mask_captions, transcript, default=transcript)
+        transcript = _subs.auto_caption_transcript(transcript)
         output_dir = os.path.dirname(clip_path)
         stem = os.path.basename(clip_path)
         generation_id = int(time.time())
@@ -2473,16 +2469,6 @@ def silent_context(audio, meta=None):
     """The ``silent`` argument of ``get_viral_clips``: the audio to measure and
     what the one extraction knew of the video (title, chapters), when it knew."""
     return {"audio": audio, **{k: v for k, v in (meta or {}).items() if v and k in ("title", "chapters")}}
-
-
-def _mask_captions(transcript):
-    """The transcript with swear words starred in the words and the segment text (timings untouched)."""
-    segments = []
-    for seg in transcript.get("segments") or []:
-        words = profanity.mask_words(seg.get("words") or [])
-        text = " ".join((w.get("word") or "").strip() for w in words) if words else seg.get("text")
-        segments.append({**seg, "words": words, "text": text})
-    return {**transcript, "segments": segments}
 
 
 def _flat_words(transcript):

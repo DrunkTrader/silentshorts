@@ -48,3 +48,13 @@ def mask_words(words, extra=()):
     blocked = _blocked(extra)
     return [{**w, "word": _mask(w["word"], blocked)} if isinstance(w, dict) and "word" in w else w
             for w in words or ()]
+
+
+def mask_transcript(transcript):
+    """The transcript with swear words starred in the words and the segment text (timings untouched)."""
+    segments = []
+    for seg in transcript.get("segments") or []:
+        words = mask_words(seg.get("words") or [])
+        text = " ".join((w.get("word") or "").strip() for w in words) if words else seg.get("text")
+        segments.append({**seg, "words": words, "text": text})
+    return {**transcript, "segments": segments}

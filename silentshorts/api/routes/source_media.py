@@ -29,7 +29,9 @@ async def get_source_url(job_id: str, request: Request):
     return {"url": core._source_url(job_id)}
 
 
-@router.get("/api/source/{job_id}", dependencies=[Depends(core.valid_job_id)])
+# HEAD too: the waveform asks for the size before it downloads anything.
+@router.api_route("/api/source/{job_id}", dependencies=[Depends(core.valid_job_id)],
+                  methods=["GET", "HEAD"])
 async def get_source_video(job_id: str, request: Request,
                            start: Optional[float] = None, end: Optional[float] = None):
     """Stream a job's original source video for the live-analysis preview and
