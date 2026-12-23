@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from typing import Optional
 
 from silentshorts.api import app as core
+from silentshorts.api import clip_music
 
 router = APIRouter()
 
@@ -45,6 +46,8 @@ async def process_endpoint(
     language: Optional[str] = Form(None),
     hindi_script: Optional[str] = Form(None),
     tweet_card_json: Optional[str] = Form(None, alias="tweet_card"),
+    music_id: Optional[str] = Form(None),
+    music_volume: Optional[str] = Form(None),
 ):
     api_key = await core.resolve_gemini(request)
     if not api_key and not core.llm_backend.active():
@@ -81,6 +84,8 @@ async def process_endpoint(
         language = body.get("language")
         hindi_script = body.get("hindi_script")
         tweet_card_json = body.get("tweet_card")
+        music_id = body.get("music_id")
+        music_volume = body.get("music_volume")
 
     # Normalize output format (auto = keep pipeline default).
     if output_format not in ("vertical", "horizontal", "square"):
@@ -101,6 +106,9 @@ async def process_endpoint(
     card_job = None
     if tweet_card_json not in (None, ""):
         card_job = core._tweet_card_checked(tweet_card_json, core._tweet_card_scope()[0])
+
+    # Background music under every clip of the job (main.py's last step).
+    chosen_music = clip_music.choice(music_id, music_volume)
 
     # Agent upload (POST /api/uploads + PUT): the file is already on disk.
     upload_slot = None
@@ -184,6 +192,10 @@ async def process_endpoint(
         print(f"[layouts] job={job_id} enabled={sorted(chosen)}")
     if chosen.get("TWEET_CARD") == "1":
         env.update(core._tweet_card_job_env(card_job))
+
+    if chosen_music:
+        env[clip_music.music.ENV] = json.dumps(chosen_music)
+        print(f"[music] job={job_id} volume={chosen_music['volume']:g}%")
 
     # Auto-hook: burn each clip's Gemini hook text during the render. Off when
     # the field is absent, so API/MCP/webhook callers keep their old output

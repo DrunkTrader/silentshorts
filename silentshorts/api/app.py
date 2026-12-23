@@ -411,12 +411,10 @@ def _canonical_clip_file(output_dir, base_name, index):
         # and subtitled_<ts>_hooked_<ts>_{clean}, i.e. captioned recuts and
         # captioned hooks; the bare recut_/hooked_/hook_ patterns cover
         # derivations that shipped uncaptioned (hook_ is the legacy manual-
-        # hook prefix, kept so old jobs still resolve).
-        derived = (glob.glob(os.path.join(output_dir, f"subtitled_*_{clean}"))
-                   + glob.glob(os.path.join(output_dir, f"recut_*_{clean}"))
-                   + glob.glob(os.path.join(output_dir, f"hooked_*_{clean}"))
-                   + glob.glob(os.path.join(output_dir, f"hook_{clean}"))
-                   + glob.glob(os.path.join(output_dir, f"wm_*{clean}")))
+        # hook prefix, kept so old jobs still resolve). The music layer is made
+        # last, on top of any of them. Escaped: a title may hold [brackets].
+        derived = [path for layer in ("subtitled_*_", "recut_*_", "hooked_*_", "hook_", "music_*_", "wm_*")
+                   for path in glob.glob(os.path.join(glob.escape(output_dir), layer + glob.escape(clean)))]
     except Exception:
         derived = []
     if not derived:
@@ -1551,6 +1549,8 @@ async def lifespan(app: FastAPI):
     asyncio.create_task(idle.watch(_busy))
     # Videos dropped in the import folder join the library.
     asyncio.create_task(_slot_import_folder(*_slot_dirs()[:2]))
+    from silentshorts.api import clip_music
+    asyncio.create_task(clip_music.import_folder())
     start_queue()
     yield
     # Cleanup (optional: cancel worker)
@@ -2516,6 +2516,8 @@ from silentshorts.api.routes import overlays as _overlays  # noqa: E402
 app.include_router(_overlays.router)
 from silentshorts.api.routes import slot_split as _slot_split  # noqa: E402
 app.include_router(_slot_split.router)
+from silentshorts.api.routes import music as _music  # noqa: E402
+app.include_router(_music.router)
 from silentshorts.api.routes import manual_framing as _manual_framing  # noqa: E402
 app.include_router(_manual_framing.router)
 from silentshorts.api.routes import clip_editor as _clip_editor  # noqa: E402
@@ -2543,7 +2545,7 @@ app.include_router(_jobs.router)
 def mount_dashboard(app, dist):
     """Serve the built dashboard (``npm run build``) at /, so one process is the
     whole app. Without a build the API runs alone and Vite serves the page."""
-    if not os.path.isfile(os.path.join(dist, "index.html")):
+    if os.environ.get("DASHBOARD", "1").strip() == "0" or not os.path.isfile(os.path.join(dist, "index.html")):
         return
 
     class Dashboard(StaticFiles):

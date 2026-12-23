@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from typing import Optional
 
 from silentshorts.api import app as core
+from silentshorts.api.clip_music import keeps_music
 
 router = APIRouter()
 
@@ -30,6 +31,7 @@ async def get_languages():
     return {"languages": core.get_supported_languages()}
 
 @router.post("/api/translate", dependencies=[Depends(core._feature_on("dubbing"))])
+@keeps_music
 async def translate_clip(
     req: TranslateRequest,
     request: Request,

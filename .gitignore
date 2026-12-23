@@ -57,6 +57,10 @@ osrender/target/
 split_library/*
 !split_library/README.md
 
+# Background music import folder (only its README is versioned)
+music_library/*
+!music_library/README.md
+
 # Local agent handoff notes
 HANDOFF_PROMPT.md
 *.egg-info/
