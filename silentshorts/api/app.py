@@ -29,6 +29,7 @@ from silentshorts.layouts import slot_library
 from silentshorts.layouts import tweet_card, tweet_card_config as tweet_card_cfg
 from silentshorts.layouts import slot_split
 from silentshorts.layouts import layout_ranges
+from silentshorts.api import idle
 from silentshorts.api.media_files import is_servable
 from silentshorts import features
 from silentshorts.pipeline.jsonfile import write_json_atomic
@@ -45,7 +46,7 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 # Configuration
 # Default to 1 if not set, but user can set higher for powerful servers
 MAX_CONCURRENT_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "5"))
-MAX_FILE_SIZE_MB = 2048  # 2GB limit
+MAX_FILE_SIZE_MB = int(os.environ.get("MAX_FILE_SIZE_MB", "2048"))
 
 # Ceiling for the working directory once it lives on a persistent volume: the
 # age-based sweep alone can't stop a burst of long videos from filling the disk.
@@ -771,6 +772,14 @@ async def _wait_for_gpu():
             print(f"⏳ Holding the next job: {free_mb} MiB GPU free (needs {GPU_MIN_FREE_MB}).")
         await asyncio.sleep(GPU_WAIT_SECONDS)
         waited += GPU_WAIT_SECONDS
+
+
+def _busy() -> bool:
+    """Work a restart would interrupt: a job, an edit or an upload to YouTube."""
+    from silentshorts.integrations import publish_queue
+    return (any(j.get('status') in ('queued', 'processing') for j in jobs.values())
+            or any(lock.locked() for locks in (_rerender_locks, _scenes_locks) for lock in locks.values())
+            or publish_queue.uploading())
 
 
 def _flag_stop_signals():
@@ -1513,6 +1522,7 @@ async def lifespan(app: FastAPI):
     # Start worker and cleanup
     worker_task = asyncio.create_task(process_queue())
     cleanup_task = asyncio.create_task(cleanup_jobs())
+    asyncio.create_task(idle.watch(_busy))
     # Videos dropped in the import folder join the library.
     asyncio.create_task(_slot_import_folder(*_slot_dirs()[:2]))
     # The intake bot owns the publish queue; without a bot the queue and its upload
@@ -1530,6 +1540,7 @@ async def lifespan(app: FastAPI):
         bot_task.cancel()
 
 app = FastAPI(lifespan=lifespan)
+app.add_middleware(idle.Activity)
 
 # MCP server (/mcp): the pipeline as agent-callable tools.
 from silentshorts.api import mcp_server as _mcp_server

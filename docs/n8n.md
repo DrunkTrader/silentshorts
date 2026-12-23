@@ -7,16 +7,20 @@ and need no rclone and no command-line sign-in.
 
 ```
 Drive input folder ─► SilentShorts makes clips ─► publish queue ─► YouTube
-       └─► processing ─► done (or failed)            (one clip per slot)
+       └─► processing ─► done/<video>/clip_1.mp4 …   (one clip per slot)
+                         (or failed)                      └─► folder to the trash
 ```
 
-Two workflows, both in `integrations/n8n/`:
+Three workflows, all in `integrations/n8n/`:
 
 - **Drive to clips** (`drive-to-clips.json`): every 5 minutes it takes the oldest
-  video in the input folder, sends it to SilentShorts, waits for the clips and
-  queues them with a publish time.
+  video in the input folder, sends it to SilentShorts, waits for the clips,
+  saves them in the video's own folder in `done` and queues them with a publish
+  time.
 - **YouTube upload** (`youtube-upload.json`): receives each clip from the queue
   when it is due, uploads it and answers with the link.
+- **Drive clean-up** (`drive-cleanup.json`, optional): every 15 minutes it moves
+  the folder of each fully published video to the Drive trash.
 
 The publish queue in SilentShorts owns the schedule. You see and change it in the
 dashboard's Publish queue tab (or with `/queue` in Telegram).
@@ -114,8 +118,10 @@ file.
    YouTube credential in `Upload to YouTube` and `Read back visibility`. Publish
    (activate) the workflow.
 2. **Drive to clips**: open `Settings` and paste the links of the four folders (in
-   Drive: right click, Share, Copy link). Pick the Drive credential in the four
+   Drive: right click, Share, Copy link). Pick the Drive credential in the
    Google Drive nodes and in `Download video`. Publish the workflow.
+3. **Drive clean-up**, if you want it: set `api_base` in `Settings`, pick the Drive
+   credential in `Move folder to trash` and publish it.
 
 `Settings` is the only node to edit:
 
@@ -123,7 +129,7 @@ file.
 | --- | --- |
 | `input_folder`, `processing_folder`, `done_folder`, `failed_folder` | folder links |
 | `api_base` | the SilentShorts API, change it if yours is not on port 8000 |
-| `job_options` | extra options for `/api/process`, for example `{"target_clips": 5, "layouts": "split"}`. Empty uses your saved defaults |
+| `job_options` | extra options for `/api/process`, for example `{"target_clips": 5, "layouts": "split"}`. They win over what `/drive` saved in Telegram. Empty uses that, else the defaults |
 | `job_timeout_hours` | give up on a video after this long (default 12) |
 
 ### 6. Test with one short video
@@ -136,7 +142,29 @@ YouTube without waiting.
 The workflow tells SilentShorts that you own each video or may use it. Only put
 such videos in the folder.
 
+## Everything from Telegram
+With the [Telegram bot](telegram-bot.md) on, the dashboard is not needed:
+
+- `/drive` opens the settings panel for Drive videos (layout with Tweet Card and
+  its details, captions, number and length of clips, language). Save it once;
+  every later video uses it.
+- `/slots 09:00 14:00 19:00` sets the publish times, `/slots default` goes back to
+  `PUBLISH_SLOTS`. Clips that already have a time keep it.
+- `/visibility public` sets the visibility; `/queue` changes the time, visibility
+  or title of one clip, skips it, retries it or uploads it now.
+- The bot says when a video starts, when its clips are ready (with the link of
+  their Drive folder), when a clip is on YouTube, and when something fails.
+
 ## How it behaves
+- **Clips in Drive.** `done/<video name>/` holds `clip_1.mp4`, `clip_2.mp4`… and the
+  original video. If saving a clip to Drive fails, the clips are queued anyway and
+  the bot says how many are missing.
+- **Clean-up.** A folder goes to the trash when each of its clips is uploaded or
+  skipped and at least one was uploaded. A failed clip holds it back. Google empties
+  the trash after 30 days; until then the files count against your storage.
+- **Files on the server.** A Drive clip is kept until it is uploaded or skipped, up
+  to 61 days, whatever `JOB_RETENTION_SECONDS` says.
+- **Long videos.** A video may be up to `MAX_FILE_SIZE_MB` (default 2048).
 
 - **Slots.** Each new clip gets the first free time in `PUBLISH_SLOTS`, up to 60
   days ahead. A time that already has a clip is skipped, and so is a day (UTC)

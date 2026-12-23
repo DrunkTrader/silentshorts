@@ -12,7 +12,7 @@
         -60
       ],
       "parameters": {
-        "content": "## Drive to clips\nEvery 5 minutes, takes the oldest video in the input folder (if SilentShorts is not busy), clips it with SilentShorts and gives each clip a publish time.\n\n**Fill in `Settings`, the only node to edit.** Setup: `docs/n8n.md`.\n\n`job_options` is merged into the `/api/process` request, for example `{\"target_clips\": 5, \"layouts\": \"split\"}`.",
+        "content": "## Drive to clips\nEvery 5 minutes, takes the oldest video in the input folder, makes clips from it, saves them in `done/<video name>/clip_1.mp4`… and puts them in the SilentShorts publish queue, one per free publish slot.\n\nEdit **Settings**, then pick your Google Drive credential in the Google Drive nodes and in `Download video`. Setup: `docs/n8n.md`.",
         "width": 460,
         "height": 300,
         "color": 4
@@ -413,7 +413,7 @@
         "url": "={{ $('Settings').first().json.api_base }}/api/process",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ ...$('Settings').first().json.job_options, upload_id: $('Reserve upload').first().json.upload_id, acknowledged: true }) }}",
+        "jsonBody": "={{ JSON.stringify({ ...$('Read publish queue').first().json.drive_job, ...$('Settings').first().json.job_options, upload_id: $('Reserve upload').first().json.upload_id, acknowledged: true }) }}",
         "options": {
           "timeout": 600000
         }
@@ -534,7 +534,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3460,
+        4540,
         300
       ],
       "parameters": {
@@ -542,13 +542,14 @@
         "url": "={{ $('Settings').first().json.api_base }}/api/publish-queue/enqueue",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ job_id: $('Start job').first().json.job_id, auto_schedule: true, source: { kind: 'drive', name: $('Oldest video').first().json.name, drive_file_id: $('Oldest video').first().json.id } }) }}",
+        "jsonBody": "={{ JSON.stringify({ job_id: $('Start job').first().json.job_id, auto_schedule: true, drive_copies: $('Save clip to Drive').isExecuted ? $('Save clip to Drive').all().filter(i => i.json.id).length : 0, source: { kind: 'drive', name: $('Oldest video').first().json.name, drive_file_id: $('Oldest video').first().json.id, drive_folder_id: $('Create clip folder').first(0)?.json?.id ?? null } }) }}",
         "options": {}
       },
       "retryOnFail": true,
       "maxTries": 5,
       "waitBetweenTries": 5000,
-      "onError": "continueErrorOutput"
+      "onError": "continueErrorOutput",
+      "executeOnce": true
     },
     {
       "id": "aede5072-1c03-5689-804b-20c42c56e96f",
@@ -556,8 +557,8 @@
       "type": "n8n-nodes-base.googleDrive",
       "typeVersion": 3,
       "position": [
-        3660,
-        200
+        4760,
+        300
       ],
       "parameters": {
         "authentication": "oAuth2",
@@ -576,7 +577,7 @@
         "folderId": {
           "__rl": true,
           "mode": "url",
-          "value": "={{ $('Settings').first().json.done_folder }}"
+          "value": "={{ $('Create clip folder').isExecuted && $('Create clip folder').first(0)?.json?.id ? 'https://drive.google.com/drive/folders/' + $('Create clip folder').first(0)?.json?.id : $('Settings').first().json.done_folder }}"
         }
       },
       "retryOnFail": true,
@@ -589,8 +590,8 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        3860,
-        200
+        5200,
+        300
       ],
       "parameters": {
         "conditions": {
@@ -623,8 +624,8 @@
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        4060,
-        200
+        5420,
+        300
       ],
       "parameters": {
         "errorMessage": "=The clips of {{ $('Oldest video').first().json.name }} are in the publish queue, but some have no publish time: {{ $('Queue and schedule clips').first().json.not_scheduled }}. Schedule them in the dashboard."
@@ -737,12 +738,181 @@
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        4260,
+        4500,
         620
       ],
       "parameters": {
         "errorMessage": "={{ $('Oldest video').first().json.name }}: {{ $('What went wrong').first().json.reason }}"
       }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.api_base }}/api/publish-queue/drive-status",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ state: 'processing', current: $('Oldest video').first().json.name, notify: true }) }}",
+        "options": {}
+      },
+      "id": "941c7cfc-12df-5738-aeef-fcfe9461790c",
+      "name": "Tell Telegram: started",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2620,
+        280
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "folder",
+        "name": "={{ $('Oldest video').first().json.name.replace(/\\.[^.]+$/, '') }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $('Settings').first().json.done_folder }}"
+        },
+        "options": {}
+      },
+      "id": "98c3bd31-c88c-5f89-aad1-76ef3d1337df",
+      "name": "Create clip folder",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        3440,
+        80
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Settings').first().json.api_base }}/api/status/{{ $('Start job').first().json.job_id }}",
+        "options": {}
+      },
+      "id": "6207c296-d389-50b9-a348-b7358e4c0533",
+      "name": "Read clips",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3660,
+        80
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "result.clips",
+        "options": {}
+      },
+      "id": "88d985dd-621d-55cf-ab1a-395c6d13192d",
+      "name": "One item per clip",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        3880,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Settings').first().json.api_base }}{{ $json.video_url }}",
+        "options": {
+          "timeout": 600000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "8c7b85f3-4772-58ed-ad80-4cfb46a6bc8e",
+      "name": "Download clip",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4100,
+        80
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "upload",
+        "inputDataFieldName": "data",
+        "name": "=clip_{{ $itemIndex + 1 }}.mp4",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Create clip folder').first().json.id }}"
+        },
+        "options": {}
+      },
+      "id": "c8325e42-8429-5b57-ad09-eebbdfb85251",
+      "name": "Save clip to Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        4320,
+        80
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.api_base }}/api/publish-queue/drive-status",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ state: 'idle' }) }}",
+        "options": {}
+      },
+      "id": "80bf4267-3474-5d54-ac92-a802b422ae8c",
+      "name": "Report idle",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4980,
+        300
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.api_base }}/api/publish-queue/drive-status",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ state: 'error', current: $('Oldest video').first().json.name, error: String($('What went wrong').first().json.reason).slice(0, 300), notify: true }) }}",
+        "options": {}
+      },
+      "id": "a7ebc515-186b-5902-ada5-a74affb6fb86",
+      "name": "Tell Telegram: failed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4280,
+        620
+      ],
+      "onError": "continueRegularOutput"
     }
   ],
   "connections": {
@@ -922,7 +1092,7 @@
       "main": [
         [
           {
-            "node": "Wait 70 seconds",
+            "node": "Tell Telegram: started",
             "type": "main",
             "index": 0
           }
@@ -980,7 +1150,7 @@
       "main": [
         [
           {
-            "node": "Queue and schedule clips",
+            "node": "Create clip folder",
             "type": "main",
             "index": 0
           }
@@ -1005,7 +1175,7 @@
       "main": [
         [
           {
-            "node": "Any clip without a time?",
+            "node": "Report idle",
             "type": "main",
             "index": 0
           }
@@ -1058,6 +1228,108 @@
       ]
     },
     "Move to failed": {
+      "main": [
+        [
+          {
+            "node": "Tell Telegram: failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tell Telegram: started": {
+      "main": [
+        [
+          {
+            "node": "Wait 70 seconds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create clip folder": {
+      "main": [
+        [
+          {
+            "node": "Read clips",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Queue and schedule clips",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read clips": {
+      "main": [
+        [
+          {
+            "node": "One item per clip",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Queue and schedule clips",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per clip": {
+      "main": [
+        [
+          {
+            "node": "Download clip",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download clip": {
+      "main": [
+        [
+          {
+            "node": "Save clip to Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save clip to Drive": {
+      "main": [
+        [
+          {
+            "node": "Queue and schedule clips",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report idle": {
+      "main": [
+        [
+          {
+            "node": "Any clip without a time?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tell Telegram: failed": {
       "main": [
         [
           {
