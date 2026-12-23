@@ -28,6 +28,7 @@ function formatDuration(clip) {
 }
 
 export default function ResultCard({ clip, index, jobId, geminiApiKey, elevenLabsKey, onPlay, onPause, onBulkSubtitle, clipCount, bulkProgress, onEditClip, onReframeClip }) {
+    const isCard = !!clip.layout_ranges?.some((r) => r.layout === 'tweet_card');
     // The "why" line is clamped to two lines so cards in a row stay level;
     // when it overflows, a hover (desktop) or tap (touch) shows the whole
     // sentence in a popover that floats over the card instead of growing it.
@@ -711,6 +712,8 @@ export default function ResultCard({ clip, index, jobId, geminiApiKey, elevenLab
 
                     <button
                         onClick={() => onReframeClip(index)}
+                        disabled={isCard}
+                        title={isCard ? 'the tweet card always shows the whole shot' : undefined}
                         className={QUIET_BTN}
                     >
                         <Crosshair size={16} className="text-muted group-hover:text-brass transition-colors shrink-0" />

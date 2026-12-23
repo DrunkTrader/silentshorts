@@ -191,8 +191,28 @@ def caption_fonts(cfg: TweetCardConfig) -> Iterator[tuple[str, Optional[str]]]:
 def config_for(ranges) -> Optional[TweetCardConfig]:
     """The card config for a clip whose layout ranges say it carries the card,
     else None (its captions keep their usual look and place)."""
-    if any(r["layout"] == LAYOUT_NAME for r in layout_ranges.normalise(ranges)):
-        return load_config()
+    if not is_card(ranges):
+        return None
+    card = recorded_card(ranges)
+    return card.config if card else load_config()
+
+
+def is_card(ranges) -> bool:
+    return any(r["layout"] == LAYOUT_NAME for r in layout_ranges.normalise(ranges))
+
+
+def recorded_card(ranges, avatar_dir: Optional[str] = None) -> Optional[Card]:
+    """The card a clip was rendered with, from its layout ranges, or None (no
+    card, or a clip from before cards were recorded)."""
+    for r in layout_ranges.normalise(ranges):
+        if r["layout"] == LAYOUT_NAME and "card" in r:
+            try:
+                config = cfgmod.parse(r["card"].get("config"))
+                boxes(config)
+            except ConfigError as e:
+                print(f"[tweet-card] recorded card ignored: {e}")
+                return None
+            return build_card(config, lambda: "", str(r["card"].get("seed") or ""), avatar_dir)
     return None
 def margin_for(ranges) -> Optional[int]:
     config = config_for(ranges)
@@ -211,6 +231,16 @@ class Card:
     avatar_dir: Optional[str] = None
     def boxes(self) -> dict[str, Box]:
         return boxes(self.config)
+
+    def record(self, today=None) -> dict:
+        """What draws this same card again: the settings with the written
+        headline and date filled in, and the seed of its random numbers."""
+        config = self.config.model_dump(mode="json", exclude_defaults=True)
+        if self.headline:
+            config.setdefault("headline", {})["text"] = self.headline
+        if self.config.date.enabled:
+            config["date"]["text"] = cfgmod.resolve_date(self.config.date, self.seed, today)
+        return {"config": config, "seed": self.seed}
     def avatar_file(self) -> Optional[str]:
         avatar = self.config.profile.avatar
         if avatar and cfgmod.AVATAR_ID_RE.match(avatar):
@@ -382,7 +412,8 @@ def render(input_video: str, output_video: str, card: Card) -> bool:
                "-movflags", "+faststart", output_video]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL,
                        stderr=subprocess.PIPE, timeout=ENCODE_TIMEOUT_SECONDS)
-        layout_ranges.write(output_video, [(0.0, _duration(output_video), LAYOUT_NAME)])
+        layout_ranges.write(output_video, [
+            (0.0, _duration(output_video), LAYOUT_NAME, None, None, card.record())])
     finally:
         if os.path.exists(card_png):
             os.remove(card_png)

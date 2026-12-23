@@ -6,8 +6,8 @@ module supplies what it cannot work out from those: the captions a re-render
 would burn, and where the subject stands in material that was never framed.
 """
 import os
+from dataclasses import asdict
 
-from silentshorts import features
 from silentshorts.layouts import layout_ranges, tweet_card, tweet_card_fonts
 from silentshorts.render import subtitles
 
@@ -41,17 +41,18 @@ def _card_look(cfg):
     }
 
 
-def caption_looks(clip, ranges):
+def caption_looks(clip, ranges, card=None):
     """``{"clean", "source"}``: the caption look a re-render burns when it cuts
-    the clean clip, and when it goes back to the source (which has no card).
-    None means that render ships without captions."""
+    the clean clip, and when it goes back to the source (which draws ``card``
+    again, or has none). None means that render ships without captions."""
     if clip.get("caption_style"):
         return {"clean": clip["caption_style"], "source": clip["caption_style"]}
     if os.environ.get("AUTO_CAPTIONS", "1").strip() == "0":
         return {"clean": None, "source": None}
     look = _auto_look()
-    card = tweet_card.config_for(ranges)
-    return {"clean": _card_look(card) if card else look, "source": look}
+    config = tweet_card.config_for(ranges)
+    return {"clean": _card_look(config) if config else look,
+            "source": _card_look(card.config) if card else look}
 
 
 def caption_words(clip, transcript):
@@ -60,15 +61,19 @@ def caption_words(clip, transcript):
     return transcript if clip.get("caption_style") else subtitles.auto_caption_transcript(transcript)
 
 
-def edl_block(clip, clean_path, clean_url, output_format):
-    """The ``preview`` part of the clip editor's recipe, minus the words."""
+def edl_block(clip, card, clean_path, clean_url, output_format):
+    """The ``preview`` part of the clip editor's recipe, minus the words.
+    ``card``: the Tweet Card a re-render from the source draws again, if any."""
     has_clean = os.path.exists(clean_path)
     ranges = layout_ranges.read(clean_path) if has_clean else []
     return {
         "clean_url": clean_url if has_clean else None,
         "output_format": output_format,
         "layout_ranges": ranges,
-        "captions": caption_looks(clip, ranges),
+        "captions": caption_looks(clip, ranges, card),
+        "card": {"radius": card.config.window.corner_radius,
+                 **{k: asdict(v) for k, v in card.boxes().items() if k in ("card", "window")}}
+                if card else None,
     }
 
 

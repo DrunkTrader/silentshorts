@@ -247,6 +247,9 @@ with the rule `/api/clip/rerender` uses to pick its path.
 Keep the two sides in step: `RANGE_TOLERANCE`, `GENERAL_HEIGHT` and the safe
 zone are copied from `recut.py` and `reframe_v2.py`.
 
-A Tweet Card clip extended past its range, or given another framing, is
-re-rendered from the source without the card. The preview shows it without the
-card too, with a warning.
+A Tweet Card clip keeps its card on every re-render: the render records the
+settings, headline and seed in the clip's layout ranges (`Card.record`), and a
+re-render from the source draws the same card from them. Its window always
+shows the whole shot, so framing does not apply. In the preview, new material
+plays inside a still of the card; the window's watermark is missing there.
+Clips from before the card was recorded still lose it, with a warning.

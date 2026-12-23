@@ -9,6 +9,8 @@ does the same). On every other layout they stay at the bottom.
 A WIDE stretch also records ``content``: the (top, bottom) frame fractions its
 picture fills over the blurred backdrop, so the auto-placed hook can sit in
 the blur instead of over the action (hook_placement.content_bands).
+A Tweet Card records ``card``: what it takes to draw the same card again
+(tweet_card.Card.record), for a re-render from the source.
 
 The ranges travel as a sidecar ``<clip>.layout.json`` written by the render,
 because the render happens in four different places (the job pipeline, the
@@ -45,6 +47,8 @@ def write(video_path, ranges):
         seam = _seam(r[4] if len(r) > 4 else None)
         if seam:
             entry["seam"] = seam
+        if len(r) > 5 and isinstance(r[5], dict):
+            entry["card"] = r[5]
         payload.append(entry)
     try:
         with open(sidecar_path(video_path), "w") as f:
@@ -112,6 +116,8 @@ def normalise(ranges):
             seam = _seam(seam)
             if seam:
                 entry["seam"] = seam
+            if isinstance(r, dict) and isinstance(r.get("card"), dict):
+                entry["card"] = r["card"]
             out.append(entry)
     return out
 
@@ -149,6 +155,8 @@ def remap(ranges, segments):
                     moved["content"] = r["content"]
                 if "seam" in r:
                     moved["seam"] = r["seam"]
+                if "card" in r:
+                    moved["card"] = r["card"]
                 out.append(moved)
         offset += seg_e - seg_s
     return out
