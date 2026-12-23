@@ -828,7 +828,7 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
     const clipTrackSeconds = Math.max(total, totalOf(renderedSegments || []), 0.001);
     const frameSize = live.composition?.size || { width: 1080, height: 1920 };
     const previewNote = live.error
-        || (live.losesCard && 'part of this cut is outside the original clip: rendering it from the source drops the tweet card')
+        || (live.losesCard && 'part of this cut is outside the original clip: this clip is from before cards were saved, so rendering it drops the tweet card')
         || (live.pending && 'finding the subject…')
         || (live.estimated && 'framing is an estimate where the clip was never rendered; the render tracks every frame')
         || null;
@@ -1355,7 +1355,7 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
                                         key={f.value}
                                         type="button"
                                         title={f.hint}
-                                        disabled={f.value !== 'auto' && !sourceAvailable}
+                                        disabled={f.value !== 'auto' && (!sourceAvailable || !!edl.preview.card)}
                                         onClick={() => setFraming(f.value)}
                                         className={`py-1.5 px-2 rounded-input border text-xs lowercase transition-colors
                                             ${framing === f.value
@@ -1367,6 +1367,11 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
                                     </button>
                                 ))}
                             </div>
+                            {sourceAvailable && edl.preview.card && (
+                                <p className="text-[11px] text-muted mt-1.5 leading-relaxed">
+                                    the tweet card always shows the whole shot
+                                </p>
+                            )}
                             {!sourceAvailable && (
                                 <p className="text-[11px] text-muted mt-1.5 leading-relaxed">
                                     framing changes need the source video, which is no longer on the server

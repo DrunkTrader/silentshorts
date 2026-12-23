@@ -265,7 +265,7 @@ def _run_ffmpeg(command):
 def perform_recut(*, input_path, segments, output_dir, clean_name,
                   reframe=False, output_format="auto", captions_transcript=None, force_strategy=None,
                   crop_overrides=None, runner=None, renderer=None,
-                  captioner=None, subtitle_band=None):
+                  captioner=None, subtitle_band=None, card=None):
     """Render a recut clip. Returns (served_filename, clean_filename).
 
     - ``input_path``/``segments``: the file to cut from and the times ON THAT
@@ -280,6 +280,8 @@ def perform_recut(*, input_path, segments, output_dir, clean_name,
       source width, for scenes the user framed by hand. Source path only, for
       the same reason as ``reframe``: the canonical file is already cropped, so
       its framing can no longer be changed.
+    - ``card``: the clip's Tweet Card, drawn again around the new cut. Source
+      path only: the canonical file already has it.
 
     The renderer/captioner hooks default to main.py's
     implementations, imported lazily so this module stays importable without
@@ -306,7 +308,7 @@ def perform_recut(*, input_path, segments, output_dir, clean_name,
                 def render(i, o, f):
                     return main_render(i, o, f, force_strategy=force_strategy,
                                        crop_overrides=crop_overrides,
-                                       subtitle_band=subtitle_band)
+                                       subtitle_band=subtitle_band, card=card)
             if not render(work_path, out_path, output_format):
                 raise RuntimeError("reframe failed on the recut clip")
         else:
@@ -316,7 +318,7 @@ def perform_recut(*, input_path, segments, output_dir, clean_name,
             # ranges through the cut instead (empty when the input has none).
             from silentshorts.layouts import layout_ranges
             layout_ranges.write(out_path, [
-                (r["start"], r["end"], r["layout"], r.get("content"), r.get("seam"))
+                (r["start"], r["end"], r["layout"], r.get("content"), r.get("seam"), r.get("card"))
                 for r in layout_ranges.remap(layout_ranges.read(input_path), segments)])
 
         served_name = out_name

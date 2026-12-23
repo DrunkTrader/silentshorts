@@ -296,7 +296,8 @@ async def get_clip_edl(job_id: str, clip_index: int, request: Request):
         "has_captions": bool(re.match(r'^subtitled_\d+_', current_file)),
         "words": words_out,
         "preview": live_preview.edl_block(
-            clip, os.path.join(output_dir, clean_name),
+            clip, core._clip_card(os.path.join(output_dir, clean_name), clip),
+            os.path.join(output_dir, clean_name),
             f"/videos/{job_id}/{clean_name}", data.get('output_format') or 'auto'),
         "source": {
             "available": bool(source_path),
@@ -408,6 +409,10 @@ async def _rerender_locked(req: RerenderRequest, request: Request, job, new_clip
     if framing not in core._FRAMING_STRATEGIES:
         raise HTTPException(status_code=400,
                             detail="framing must be one of: auto, full, track")
+    # The card's window always shows the whole shot, so framing means nothing there.
+    card = core._clip_card(canonical_path, clip)
+    if card:
+        framing = 'auto'
     force_strategy = core._FRAMING_STRATEGIES[framing]
 
     try:
@@ -480,7 +485,8 @@ async def _rerender_locked(req: RerenderRequest, request: Request, job, new_clip
             captioner=core._recut_captioner(clip),
             # Trim the source's own subtitles only when ours go back on.
             subtitle_band=(data.get('source_subtitle_band')
-                           if v_transcript else None))
+                           if v_transcript else None),
+            card=card)
 
     try:
         loop = asyncio.get_event_loop()

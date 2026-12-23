@@ -16,6 +16,8 @@ export function useEditPreview({ jobId, clipIndex, edl, segments, framing, capti
     const [error, setError] = useState(null);
     const asked = useRef(new Map());
 
+    // A card the server can draw again; clips made before it was recorded have none.
+    const card = edl?.preview.card;
     const hasCard = !!edl?.preview.layout_ranges.some((r) => r.layout === 'tweet_card');
     const spans = useMemo(() => {
         if (!edl || !segments.length) return [];
@@ -24,17 +26,17 @@ export function useEditPreview({ jobId, clipIndex, edl, segments, framing, capti
             segments, range, framing, hasClean, sourceOffset: source.offset,
         });
         const planned = plan(!!preview.clean_url);
-        // A render from the source has no card anywhere, not only outside the range.
-        return hasCard && planned.some((s) => !s.clean) ? plan(false) : planned;
-    }, [edl, segments, framing, hasCard]);
+        // Without it a render from the source has no card anywhere, not only outside the range.
+        return hasCard && !card && planned.some((s) => !s.clean) ? plan(false) : planned;
+    }, [edl, segments, framing, hasCard, card]);
 
     const format = edl?.preview.output_format;
     // Which source stretches need the subject located, as a stable key.
     const wanted = useMemo(() => (
-        !edl?.source.available || framing === 'full' || format === 'horizontal' ? ''
+        !edl?.source.available || framing === 'full' || format === 'horizontal' || card ? ''
             : spans.filter((s) => !s.clean)
                 .map((s) => `${s.start.toFixed(2)}-${(s.start + s.frames / PREVIEW_FPS).toFixed(2)}`).join(',')
-    ), [edl, spans, framing, format]);
+    ), [edl, spans, framing, format, card]);
 
     useEffect(() => {
         setError(null);
@@ -81,20 +83,21 @@ export function useEditPreview({ jobId, clipIndex, edl, segments, framing, capti
                 source,
                 framing: format === 'horizontal' ? 'track' : framing,
                 focus,
+                card,
                 keep: (look && edl.source.subtitle_band) || 1,
                 subtitles: look ? subtitleConfig(look, captionsFor(edl.words, segments), {
                     height: size.height, seams: captionSeams(ranges, spans),
                 }) : null,
             },
         };
-    }, [edl, spans, fromSource, segments, framing, captions, focus, format]);
+    }, [edl, spans, fromSource, segments, framing, captions, focus, format, card]);
 
     return {
         composition,
         pending,
         error,
         // Framing of material no render has seen is estimated.
-        estimated: fromSource && framing !== 'full' && format !== 'horizontal',
-        losesCard: fromSource && hasCard,
+        estimated: fromSource && !card && framing !== 'full' && format !== 'horizontal',
+        losesCard: fromSource && hasCard && !card,
     };
 }

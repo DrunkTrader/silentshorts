@@ -423,6 +423,12 @@ def _canonical_clip_file(output_dir, base_name, index):
     return os.path.basename(max(derived, key=os.path.getmtime))
 
 
+def _clip_layout(clean_path, clip):
+    """How a clip is laid out: what its last render saved, else the sidecar of
+    the clean clip (the pipeline does not always write it to the metadata)."""
+    return clip.get('layout_ranges') or layout_ranges.read(clean_path)
+
+
 def _clips_actually_rendered(job_id, output_dir, base_name, clips):
     """Keep only the clips whose file is really on disk. Returns (kept, missing).
 
@@ -456,6 +462,8 @@ def _clips_actually_rendered(job_id, output_dir, base_name, clips):
                   f"({clip_filename}) — dropping it from the result.")
             continue
         clip['video_url'] = f"/videos/{job_id}/{clip_filename}"
+        clip['layout_ranges'] = _clip_layout(
+            os.path.join(output_dir, f"{base_name}_clip_{i + 1}.mp4"), clip)
         kept.append(clip)
     return kept, len(clips) - len(kept)
 
@@ -678,6 +686,8 @@ def _recover_jobs_from_disk():
                     clip['video_url'] = (
                         f"/videos/{job_id}/"
                         f"{_canonical_clip_file(job_path, base_name, i)}")
+                clip['layout_ranges'] = _clip_layout(
+                    os.path.join(job_path, f"{base_name}_clip_{i + 1}.mp4"), clip)
             cancelled = os.path.exists(os.path.join(job_path, _CANCELLED_FILE))
             jobs[job_id] = {
                 'status': 'cancelled' if cancelled else 'completed',
@@ -2113,6 +2123,13 @@ def _tweet_card_scope():
     avatar_dir = os.path.join(THUMBNAILS_DIR, "tweet_local")
     profile = os.path.join(UPLOAD_DIR, "tweet_card", "local", "tweet_card_profile.json")
     return avatar_dir, profile, "/thumbnails/tweet_local"
+
+
+def _clip_card(canonical_path, clip):
+    """The Tweet Card a clip was made with, or None. The canonical file keeps
+    it even while the clip shows a cut that went out without one."""
+    ranges = layout_ranges.read(canonical_path) or clip.get('layout_ranges')
+    return tweet_card.recorded_card(ranges, _tweet_card_scope()[0])
 
 
 def _tweet_card_checked(raw, avatar_dir):

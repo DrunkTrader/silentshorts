@@ -33,6 +33,14 @@ router = APIRouter()
 # Scenes the user never touches keep the automatic camera, so correcting one
 # bad shot cannot spoil the ones the tracker got right.
 
+def _refuse_card(clip, meta_path, clip_index):
+    clean = meta_path.replace('_metadata.json', f"_clip_{clip_index + 1}.mp4")
+    if core.tweet_card.is_card(core._clip_layout(clean, clip)):
+        raise HTTPException(
+            status_code=400,
+            detail="A Tweet Card always shows the whole shot; there is no crop to reframe.")
+
+
 class ReframeRequest(BaseModel):
     job_id: str
     clip_index: int
@@ -85,6 +93,7 @@ async def get_clip_scenes(job_id: str, clip_index: int, request: Request):
             detail="Horizontal clips keep the full frame; there is no crop to reframe.")
 
     clip = clips[clip_index]
+    _refuse_card(clip, json_files[0], clip_index)
     segments, _canonical_range = core._clip_recipe_parts(clip)
     # What was applied last time. Without this the editor reopens blank, and
     # since a re-render rebuilds from source using ONLY what it is sent, the
@@ -266,6 +275,7 @@ async def _reframe_locked(req: ReframeRequest, request: Request, job, overrides)
     if req.clip_index < 0 or req.clip_index >= len(clips):
         raise HTTPException(status_code=404, detail="Clip not found")
     clip = clips[req.clip_index]
+    _refuse_card(clip, json_files[0], req.clip_index)
 
     if data.get('output_format') == 'horizontal':
         raise HTTPException(
