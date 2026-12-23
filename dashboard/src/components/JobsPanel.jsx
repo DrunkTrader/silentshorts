@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { HardDrive, Loader2, Monitor, Send } from 'lucide-react';
+import { Activity, HardDrive, Loader2, Minus, Monitor, Send } from 'lucide-react';
 import { apiJson } from '../lib/api';
 import { jobRow, otherWork } from '../lib/activity';
 import Button from './ui/Button';
 import StatusChip from './StatusChip';
 
 // Everything the server is working on, wherever it was started: the web app,
-// the Telegram bot or the Google Drive folder.
+// the Telegram bot or the Google Drive folder. A side panel on every screen,
+// minimized to a button in the bottom left corner.
 const BUSY_MS = 3000;
 const QUIET_MS = 15000;
 const ICONS = { Telegram: Send, 'Google Drive': HardDrive, 'Web app': Monitor };
 const SMALL = 'px-3 py-1.5 text-xs';
+const OPEN_KEY = 'silentshorts_running_open';
+const isPhone = () => window.matchMedia('(max-width: 767px)').matches;
 
 const load = async () => {
   const active = await apiJson('/api/jobs/active');
@@ -48,8 +51,8 @@ function JobRow({ row, isOpen, onOpen, onCancel }) {
   const Icon = ICONS[row.origin];
   return (
     <li className="py-3 space-y-2">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="min-w-0 flex-1 basis-56">
+      <div className="space-y-2">
+        <div className="min-w-0">
           <p className="text-sm text-ink truncate" title={row.name}>{row.name}</p>
           <p className="text-xs text-muted tabular flex flex-wrap items-center gap-x-2">
             <span className="inline-flex items-center gap-1"><Icon size={12} aria-hidden="true" /> {row.origin}</span>
@@ -57,10 +60,10 @@ function JobRow({ row, isOpen, onOpen, onCancel }) {
             {row.elapsed && <span>running for {row.elapsed}</span>}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <StatusChip stage={row.stage} label={row.label} />
           {isOpen
-            ? <span className="text-xs text-muted">open below</span>
+            ? <span className="text-xs text-muted">shown</span>
             : <Button variant="quiet" className={SMALL} aria-label={`Open ${row.name}`} onClick={() => onOpen(row.id)}>Open</Button>}
           <CancelButton
             label={`Cancel ${row.name}`}
@@ -79,9 +82,9 @@ function JobRow({ row, isOpen, onOpen, onCancel }) {
   );
 }
 
-// Stays mounted while another tab is shown (`visible` false): it also counts for
-// the menu. `openJobId`: the job in the workspace below.
-export default function JobsPanel({ visible, openJobId, onOpen, onCount }) {
+// `openJobId`: the job shown in the workspace.
+export default function JobsPanel({ openJobId, onOpen }) {
+  const [open, setOpen] = useState(() => localStorage.getItem(OPEN_KEY) === '1');
   const [data, setData] = useState(null);
   const [offline, setOffline] = useState(false);
   const [error, setError] = useState('');
@@ -94,14 +97,12 @@ export default function JobsPanel({ visible, openJobId, onOpen, onCount }) {
       if (mine !== latest.current) return true;
       setData(next);
       setOffline(false);
-      const count = next.rows.length + next.other.length + next.waiting.length;
-      onCount(count);
-      return count > 0;
+      return next.rows.length + next.other.length + next.waiting.length > 0;
     } catch {
       if (mine === latest.current) setOffline(true);
       return false;
     }
-  }, [onCount]);
+  }, []);
 
   // One request at a time, none while the page is in the background. Starting or
   // opening a job here refreshes at once.
@@ -135,22 +136,61 @@ export default function JobsPanel({ visible, openJobId, onOpen, onCount }) {
     await refresh();
   };
 
-  if (!visible || (!data && !offline)) return null;
+  // The button of the other state takes over the keyboard focus.
+  const [toggled, setToggled] = useState(false);
+  const toggle = (next) => {
+    setToggled(true);
+    localStorage.setItem(OPEN_KEY, next ? '1' : '0');
+    setOpen(next);
+  };
   const { rows = [], other = [], waiting = [] } = data || {};
   const count = rows.length + other.length + waiting.length;
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={() => toggle(true)}
+        autoFocus={toggled}
+        aria-expanded={false}
+        title="Running now"
+        className="fixed z-30 left-3 bottom-[calc(68px+env(safe-area-inset-bottom,0px))] md:left-2.5 md:bottom-[3.75rem] md:w-11 lg:w-[11.75rem] min-h-10 px-2.5 flex items-center justify-center lg:justify-start gap-2 rounded-input border border-rule2 bg-paper3 text-[13px] text-ink2 hover:text-ink shadow-lg md:shadow-none transition-colors"
+      >
+        <Activity size={16} className={`shrink-0 ${count ? 'text-brass' : 'text-muted'}`} aria-hidden="true" />
+        <span className="md:sr-only lg:not-sr-only lg:flex-1 text-left">Running</span>
+        <span className={`tabular text-xs ${count ? 'text-brass' : 'text-muted'}`}>{offline ? '!' : count}</span>
+      </button>
+    );
+  }
+  const openRow = (id) => {
+    if (isPhone()) toggle(false); // there the panel covers the workspace
+    onOpen(id);
+  };
   return (
-    <section aria-labelledby="running-title" className="mx-3 sm:mx-6 mt-2 sm:mt-3 px-3.5 sm:px-4 bg-paper2 border border-rule rounded-card shrink-0 max-h-[40vh] overflow-y-auto custom-scrollbar">
-      <div className="py-2.5 flex items-center gap-2 text-sm">
+    <aside aria-labelledby="running-title" className="fixed z-40 inset-x-0 bottom-[calc(56px+env(safe-area-inset-bottom,0px))] max-h-[70vh] rounded-t-card border-t shadow-lg md:static md:z-auto md:w-80 md:h-full md:max-h-none md:rounded-none md:border-t-0 md:border-r md:shadow-none shrink-0 px-4 bg-paper2 border-rule overflow-y-auto custom-scrollbar animate-fade">
+      <div className="sticky top-0 z-10 bg-paper2 h-14 flex items-center gap-2 text-sm">
         <h2 id="running-title" className="font-medium text-ink lowercase">Running now</h2>
-        <span className="text-xs text-muted">
-          {offline ? 'The server does not answer. Trying again…' : count ? count : 'Nothing is running or waiting.'}
-        </span>
+        <span className="text-xs text-muted tabular">{count > 0 && count}</span>
+        <button
+          type="button"
+          onClick={() => toggle(false)}
+          autoFocus={toggled}
+          aria-label="Minimize"
+          title="Minimize"
+          className="ml-auto -mr-2 p-2 rounded-input text-muted hover:text-ink hover:bg-paper3 transition-colors"
+        >
+          <Minus size={16} aria-hidden="true" />
+        </button>
       </div>
+      {(offline || !count) && (
+        <p className="pb-4 text-xs text-muted">
+          {offline ? 'The server does not answer. Trying again…' : data ? 'Nothing is running or waiting.' : 'Loading…'}
+        </p>
+      )}
       {error && <p role="alert" className="pb-2 text-xs text-danger">{error}</p>}
       {count > 0 && (
         <ul className="divide-y divide-rule border-t border-rule">
           {rows.map((row) => (
-            <JobRow key={row.id} row={row} isOpen={row.id === openJobId} onOpen={onOpen} onCancel={cancel} />
+            <JobRow key={row.id} row={row} isOpen={row.id === openJobId} onOpen={openRow} onCancel={cancel} />
           ))}
           {other.map((w, i) => (
             <li key={`${w.text}-${i}`} className="py-3 flex items-center gap-3">
@@ -162,26 +202,28 @@ export default function JobsPanel({ visible, openJobId, onOpen, onCount }) {
             </li>
           ))}
           {waiting.map((w) => (
-            <li key={w.file_id} className="py-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-              <div className="min-w-0 flex-1 basis-56">
+            <li key={w.file_id} className="py-3 space-y-2">
+              <div className="min-w-0">
                 <p className="text-sm text-ink truncate" title={w.name}>{w.name}</p>
                 <p className="text-xs text-muted flex items-center gap-1">
                   <HardDrive size={12} aria-hidden="true" /> Google Drive, starts when nothing else runs
                 </p>
               </div>
-              <StatusChip stage="queued" />
-              {w.can_cancel && (
-                <CancelButton
-                  label={`Cancel ${w.name}`}
-                  question="Take it out of the line? It stays in Drive."
-                  yes="Yes, take it out"
-                  onConfirm={() => cancel(`/api/jobs/waiting/${encodeURIComponent(w.file_id)}/cancel`)}
-                />
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusChip stage="queued" />
+                {w.can_cancel && (
+                  <CancelButton
+                    label={`Cancel ${w.name}`}
+                    question="Take it out of the line? It stays in Drive."
+                    yes="Yes, take it out"
+                    onConfirm={() => cancel(`/api/jobs/waiting/${encodeURIComponent(w.file_id)}/cancel`)}
+                  />
+                )}
+              </div>
             </li>
           ))}
         </ul>
       )}
-    </section>
+    </aside>
   );
 }

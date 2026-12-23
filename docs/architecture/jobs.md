@@ -170,7 +170,7 @@ completed / failed / cancelled 409.
   the line.
 
 The dashboard treats `cancelled` like a failure (stops polling, shows the
-log line). Its "Running now" panel (`JobsPanel.jsx`) lists all of the above with
+log line). Its "Running now" side panel (`JobsPanel.jsx`) lists all of the above with
 Open and Cancel; the Telegram bot has `/jobs`.
 
 ## Restarts

@@ -188,8 +188,6 @@ function App() {
   const [sessionRecovered, setSessionRecovered] = useState(false);
   // Clip editor overlay: index of the clip being edited, or null.
   const [editingClip, setEditingClip] = useState(null);
-  // How much the server is working on or has in line, for the menu.
-  const [runningCount, setRunningCount] = useState(0);
   const [reframingClip, setReframingClip] = useState(null);
 
   // Silent-success "saved" states for the settings key inputs (docs/design.md: no alert popups)
@@ -536,6 +534,7 @@ function App() {
   // Show a job of the running panel in the workspace; polling fills it in.
   const openJob = (id) => {
     handleReset();
+    setActiveTab('dashboard');
     setEditingClip(null);
     setReframingClip(null);
     lastRequestRef.current = null;
@@ -550,7 +549,7 @@ function App() {
   // One nav definition drives the desktop rail and the phone's bottom tab bar.
   const publishQueueAvailable = usePublishQueueAvailable();
   const navItems = [
-    { id: 'dashboard', icon: Scissors, label: 'Clip Generator', short: 'clips', count: runningCount },
+    { id: 'dashboard', icon: Scissors, label: 'Clip Generator', short: 'clips' },
     ...(publishQueueAvailable ? [{ id: 'publish-queue', icon: Calendar, label: 'Publish queue', short: 'queue' }] : []),
     { id: 'settings', icon: Settings, label: 'Settings', short: 'settings' },
   ];
@@ -581,11 +580,6 @@ function App() {
             >
               <NavIcon size={18} className={`shrink-0 ${isActive ? 'text-brass' : ''}`} />
               <span className={`text-[13px] sr-only lg:not-sr-only lg:block flex-1 text-left truncate ${isActive ? 'font-medium' : ''}`}>{item.label}</span>
-              {item.count > 0 && (
-                <span className="absolute top-1 right-1 lg:static min-w-4 px-1 rounded-full bg-brass/20 text-brass text-[10px] leading-4 text-center tabular">
-                  {item.count}<span className="sr-only"> running or waiting</span>
-                </span>
-              )}
             </button>
           );
         })}
@@ -622,7 +616,7 @@ function App() {
               className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-1 py-2 min-h-[56px] transition-colors ${isActive ? 'text-ink' : 'text-muted active:text-ink2'}`}
             >
               <NavIcon size={19} className={isActive ? 'text-brass' : ''} />
-              <span className="text-[11px] leading-none truncate max-w-full px-0.5">{item.short}{item.count > 0 && ` (${item.count})`}</span>
+              <span className="text-[11px] leading-none truncate max-w-full px-0.5">{item.short}</span>
             </button>
           );
         })}
@@ -643,6 +637,7 @@ function App() {
         Skip to create
       </button>
       {Sidebar()}
+      <JobsPanel openJobId={status === 'idle' ? null : jobId} onOpen={openJob} />
 
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden relative">
         {/* Top Header */}
@@ -714,8 +709,6 @@ function App() {
             </button>
           </div>
         )}
-
-        <JobsPanel visible={activeTab === 'dashboard'} openJobId={status === 'idle' ? null : jobId} onOpen={openJob} onCount={setRunningCount} />
 
         {/* Main Workspace */}
         <div className="flex-1 overflow-hidden relative">
