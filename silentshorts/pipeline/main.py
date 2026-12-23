@@ -1013,6 +1013,7 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
     def _base_opts(extractor_args, proxy, cookies=True):
         return {
             'quiet': False, 'verbose': True, 'no_warnings': False,
+            'noprogress': True,  # DOWNLOAD= tells it; the bar is kilobytes of log
             'cookiefile': cookies_path if (cookies and cookies_path) else None,
             'proxy': proxy, 'socket_timeout': 30, 'retries': 10, 'fragment_retries': 10,
             'nocheckcertificate': True, 'cachedir': False,
@@ -1044,7 +1045,9 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
         now = time.monotonic()
         if now - _shown["at"] >= every:
             _shown["at"] = now
-            print("DOWNLOAD=" + json.dumps({"what": _what, **state}), flush=True)
+            # A downloader may have left a progress bar without a line end: the
+            # marker must start its own line, or the app takes it for log text.
+            print("\nDOWNLOAD=" + json.dumps({"what": _what, **state}), flush=True)
 
     def _tell_parts(**state):
         _tell(have=len(_shown["parts"]), of=len(ranges), **state)

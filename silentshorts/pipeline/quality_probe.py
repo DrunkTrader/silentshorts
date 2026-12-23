@@ -10,6 +10,7 @@ Always exits 0 — the caller treats probe failures as "unknown" and starts the
 job anyway (fail-open), where the in-job warning still applies.
 """
 import argparse
+import io
 import json
 import os
 import sys
@@ -23,16 +24,24 @@ from silentshorts.pipeline.yt_clients import cookies_path as _cookies_path
 
 
 def _find_cookies_path():
-    # Mirrors main.py's cookie discovery.
     script_dir = PROJECT_ROOT
-    for candidate in [
-        os.path.join(script_dir, 'www.youtube.com_cookies.txt'),
-        os.path.join(script_dir, 'cookies.txt'),
-        _cookies_path(),
-    ]:
+    candidates = [os.path.join(script_dir, 'www.youtube.com_cookies.txt'),
+                  os.path.join(script_dir, 'cookies.txt')]
+    # The default cookies_path() only holds the last download's copy, which may
+    # have been replaced or removed since.
+    if os.environ.get("COOKIES_FILE"):
+        candidates.append(_cookies_path())
+    for candidate in candidates:
         if os.path.exists(candidate):
             return candidate
     return None
+
+
+def _cookie_source():
+    """What yt-dlp reads cookies from: YOUTUBE_COOKIES, which the download will use,
+    as a stream (the parent may kill this process, so no copy goes to disk), else a file."""
+    cookies = os.environ.get("YOUTUBE_COOKIES")
+    return io.StringIO(cookies) if cookies else _find_cookies_path()
 
 
 def main() -> int:
@@ -74,7 +83,7 @@ def main() -> int:
             def error(self, msg):
                 warnings.append(str(msg))
 
-        cookies_path = _find_cookies_path()
+        cookies = _cookie_source()
         base_opts = {
             'quiet': True,
             'no_warnings': False,
@@ -90,8 +99,8 @@ def main() -> int:
         # cookies, android_vr/web_safari anonymous) are the ones that still
         # serve HD without PO tokens — never override them here.
         attempts = []
-        if cookies_path:
-            attempts.append(("cookie-auth", {**base_opts, 'cookiefile': cookies_path}))
+        if cookies:
+            attempts.append(("cookie-auth", {**base_opts, 'cookiefile': cookies}))
         attempts.append(("anonymous", {**base_opts, 'cookiefile': None}))
 
         for mode, opts in attempts:

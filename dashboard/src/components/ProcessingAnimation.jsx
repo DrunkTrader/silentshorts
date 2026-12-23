@@ -2,14 +2,16 @@ import React, { useEffect, useState, useRef } from 'react';
 import { Activity } from 'lucide-react';
 import { getApiUrl } from '../config';
 
-const ProcessingAnimation = ({ media, isComplete, syncedTime, isSyncedPlaying, syncTrigger }) => {
+const ProcessingAnimation = ({ media, isComplete, syncedTime, isSyncedPlaying, syncTrigger, className = '' }) => {
   const [videoSrc, setVideoSrc] = useState(null);
   const [isYouTube, setIsYouTube] = useState(false);
+  const [missing, setMissing] = useState(false);
   const videoRef = useRef(null);
   const iframeRef = useRef(null);
 
   useEffect(() => {
     if (!media) return;
+    setMissing(false);
 
     if (media.type === 'file') {
       const url = URL.createObjectURL(media.payload);
@@ -24,6 +26,7 @@ const ProcessingAnimation = ({ media, isComplete, syncedTime, isSyncedPlaying, s
       setIsYouTube(true);
       const videoId = getYouTubeId(media.payload);
       setVideoSrc(videoId);
+      setMissing(!videoId); // a link of another site has no player to embed
     }
   }, [media]);
 
@@ -71,7 +74,7 @@ const ProcessingAnimation = ({ media, isComplete, syncedTime, isSyncedPlaying, s
     return (match && match[2].length === 11) ? match[2] : null;
   };
 
-  const containerClasses = `relative w-full aspect-[2/1] sm:aspect-video rounded-card overflow-hidden bg-black border border-rule2 mb-4 sm:mb-8 group animate-fade transition-all duration-500
+  const containerClasses = `${className} relative aspect-video rounded-input overflow-hidden bg-black border border-rule2 group animate-fade transition-all duration-500
     ${isComplete && !isSyncedPlaying ? 'grayscale brightness-50' : ''}
     ${isSyncedPlaying ? 'ring-2 ring-brass ring-offset-2 ring-offset-black' : ''}`;
 
@@ -80,6 +83,10 @@ const ProcessingAnimation = ({ media, isComplete, syncedTime, isSyncedPlaying, s
     if (isComplete) return 'opacity-30';       // Idle Result: Darker
     return 'opacity-40 grayscale group-hover:grayscale-0'; // Processing: Dark + Grayscale effect
   };
+
+  // An app link shows its video by itself; an upload is there from the start. A
+  // download in progress has no file yet, and a black box says nothing.
+  if (missing) return null;
 
   return (
     <div className={containerClasses}>
@@ -101,6 +108,7 @@ const ProcessingAnimation = ({ media, isComplete, syncedTime, isSyncedPlaying, s
             ref={videoRef}
             src={videoSrc}
             className="w-full h-full object-cover"
+            onError={() => setMissing(true)}
             autoPlay
             muted
             loop

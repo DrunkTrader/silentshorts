@@ -29,7 +29,10 @@ export const MARKERS = [
 
 const rank = (id) => STAGES.findIndex((s) => s.id === id);
 
-export function deriveStage({ status, logs = [], queue = null } = {}) {
+const percent = (have, total) => (total > 0 ? Math.min(100, Math.floor((have * 100) / total)) : null);
+
+// `download`: /api/status download. `label`: what the chip says instead of the stage.
+export function deriveStage({ status, logs = [], queue = null, download = null } = {}) {
   const failed = status === 'failed';
   let stage = 'queued';
   if (status === 'completed') stage = 'done';
@@ -44,6 +47,7 @@ export function deriveStage({ status, logs = [], queue = null } = {}) {
   let detail = '';
   let pct = null;
   let clips = null;
+  let label;
   const tail = logs.length ? logs[logs.length - 1] : '';
   if (stage === 'queued') {
     if (queue) detail = queue.ahead === 0 ? 'Next in line' : `#${queue.position} in line`;
@@ -53,8 +57,15 @@ export function deriveStage({ status, logs = [], queue = null } = {}) {
       const t = /Transcribing… (\d+)%/.exec(logs[i]);
       if (t) { pct = Number(t[1]); break; }
     }
-    const d = [...logs].reverse().find((l) => /\[download\]\s+(\d+)(?:\.\d+)?% of|Downloading video… (\d+)%/.test(l));
-    detail = pct != null ? `Transcribing ${pct}%` : d ? 'Fetching the source' : 'Transcribing the speech';
+    if (pct != null) detail = `Transcribing ${pct}%`;
+    else if (download && !download.done) {
+      label = 'Downloading';
+      pct = download.what === 'parts' ? percent(download.have, download.of) : percent(download.bytes, download.total);
+      detail = pct == null ? 'Downloading the video' : `Downloading the video ${pct}%`;
+    } else {
+      const here = logs.some((l) => /Video downloaded|Audio ready|Transcribing/.test(l));
+      detail = here || !logs.some((l) => /Download attempt|Downloading video/.test(l)) ? 'Transcribing the speech' : 'Fetching the source';
+    }
   } else if (stage === 'scoring') {
     detail = 'Picking the strongest moments';
   } else if (stage === 'rendering') {
@@ -84,5 +95,5 @@ export function deriveStage({ status, logs = [], queue = null } = {}) {
     detail = 'Waiting for a free transcription slot';
   }
   if (failed) detail = tail ? tail.replace(/^Error:\s*/, '').slice(0, 120) : 'Failed';
-  return { stage, index: rank(stage), failed, detail, pct, clips };
+  return { stage, index: rank(stage), failed, detail, pct, clips, label };
 }

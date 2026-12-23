@@ -24,6 +24,12 @@ answers UNPLAYABLE for every client on a share of videos, while the same video
 anonymously on the same IP returns 1080p. So the first attempt on a route carries
 `YOUTUBE_COOKIES` and the second drops them.
 
+Settings can add the cookies too (`silentshorts/integrations/youtube_cookies.py`):
+a file in the state folder next to the Google sign-ins that keeps only youtube.com
+and google.com rows. While it exists it replaces the `.env` value, without a
+restart; removing it brings that value back. A job picks up the current cookies
+when it starts, and they are never written to its resume manifest.
+
 ## When the per-GB proxy is allowed
 
 - For split-screen links **only** when a free route failed for a reason another

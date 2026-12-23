@@ -6,7 +6,7 @@ import { STAGES } from '../lib/jobStage';
 export default function JobTimeline({ info, compact = false }) {
   const { index, failed, detail, pct } = info;
   return (
-    <div className="mb-4">
+    <div>
       <ol className="flex items-start" aria-label="Job progress">
         {STAGES.map((s, i) => {
           const done = i < index || (s.id === 'done' && index === 4);
@@ -39,7 +39,7 @@ export default function JobTimeline({ info, compact = false }) {
       </ol>
       <p role="status" aria-live="polite" className={`mt-3 text-sm tabular ${failed ? 'text-danger' : 'text-ink2'}`}>{detail}</p>
       {pct != null && !failed && (
-        <div className="mt-2 h-1 rounded-full bg-paper3 overflow-hidden" role="progressbar" aria-label="Transcription" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+        <div className="mt-2 h-1 rounded-full bg-paper3 overflow-hidden" role="progressbar" aria-label="Progress of this step" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
           <div className="h-full bg-brass transition-[width] duration-200 ease-out" style={{ width: `${pct}%` }} />
         </div>
       )}

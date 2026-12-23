@@ -64,7 +64,7 @@ function JobRow({ row, isOpen, onOpen, onCancel }) {
           <StatusChip stage={row.stage} label={row.label} />
           {isOpen
             ? <span className="text-xs text-muted">shown</span>
-            : <Button variant="quiet" className={SMALL} aria-label={`Open ${row.name}`} onClick={() => onOpen(row.id)}>Open</Button>}
+            : <Button variant="quiet" className={SMALL} aria-label={`Open ${row.name}`} onClick={() => onOpen(row)}>Open</Button>}
           <CancelButton
             label={`Cancel ${row.name}`}
             question={row.fromDrive ? 'Stop it? The video moves to the failed folder.' : 'Stop it? This is final.'}
@@ -161,9 +161,9 @@ export default function JobsPanel({ openJobId, onOpen }) {
       </button>
     );
   }
-  const openRow = (id) => {
+  const openRow = (row) => {
     if (isPhone()) toggle(false); // there the panel covers the workspace
-    onOpen(id);
+    onOpen(row.id, row.source);
   };
   return (
     <aside aria-labelledby="running-title" className="fixed z-40 inset-x-0 bottom-[calc(56px+env(safe-area-inset-bottom,0px))] max-h-[70vh] rounded-t-card border-t shadow-lg md:static md:z-auto md:w-80 md:h-full md:max-h-none md:rounded-none md:border-t-0 md:border-r md:shadow-none shrink-0 px-4 bg-paper2 border-rule overflow-y-auto custom-scrollbar animate-fade">

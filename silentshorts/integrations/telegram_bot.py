@@ -186,12 +186,15 @@ def fmt_duration(seconds) -> str:
     return f"{h}:{m:02d}:{s % 60:02d}" if h else f"{m}:{s % 60:02d}"
 
 
-def stage_text(head, status, logs, times, now, queued_at=None, seen=None) -> str:
+def stage_text(head, status, logs, times, now, queued_at=None, seen=None, download=None) -> str:
     """``head``, then one line per stage with how long it took, then the total.
 
     ``now`` is epoch seconds. Queued starts at the server's "Job … queued." line,
     else at ``queued_at`` (the bot's submit time). Without ``log_times`` (older
-    servers) ``seen`` ({stage index: poll time}) stands in, marked "~"."""
+    servers) ``seen`` ({stage index: poll time}) stands in, marked "~".
+
+    ``download`` (/api/status) gets a line of its own where it happens: before the
+    transcription, or before the rendering for the video parts of the picks."""
     seen = seen or {}
     exact = isinstance(times, list) and len(times) == len(logs) > 0
     cur, starts = stage_starts(status, logs, times if exact else None)
@@ -204,14 +207,21 @@ def stage_text(head, status, logs, times, now, queued_at=None, seen=None) -> str
     end = times[-1] if exact and status in ("completed", "failed", "cancelled") else now
     tilde = "" if exact else "~"
     lines = [head]
+    loads = {3 if d["what"] == "parts" else 1: d for d in downloads(download)}
+    begun = dict(starts)
+    if 1 in loads and exact and starts.get(1) is not None:   # the download opens the stage: the speech is later
+        begun[1] = next((times[i] for i, line in enumerate(logs) if _SPEECH_LINE.search(str(line))), starts[1])
+    waiting = downloading(download, logs)
     for k, label in enumerate(STAGE_LABELS[:4]):
-        if k > cur:
+        if k in loads:
+            lines.append(download_line(loads[k], now, status))
+        if k > cur or (k == 1 and waiting):
             lines.append(f"· {label}")
             continue
         later = [r for r in sorted(starts) if r > k]
         stop = starts[later[0]] if later else end
-        took = (f"{tilde}{fmt_duration(stop - starts[k])}"
-                if starts.get(k) is not None and stop is not None else "")
+        took = (f"{tilde}{fmt_duration(stop - begun[k])}"
+                if begun.get(k) is not None and stop is not None else "")
         if k < cur:   # passed (a stage the logs never show has no duration)
             lines.append(f"✅ {label} {took}".rstrip())
         else:
@@ -223,25 +233,39 @@ def stage_text(head, status, logs, times, now, queued_at=None, seen=None) -> str
     return "\n".join(lines)
 
 
+_SPEECH_LINE = re.compile(r"Transcrib|Detected language|Reusing precomputed")
+
+
+def downloads(d) -> list:
+    """/api/status ``download`` as a list, oldest first."""
+    if not isinstance(d, dict) or not d.get("what"):
+        return []
+    return downloads(d.get("before")) + [d]
+
+
+def downloading(d, logs) -> bool:
+    """Whether a job still waits for its video: nothing to transcribe yet."""
+    return bool(downloads(d)) and not d.get("done") and d["what"] != "parts" and not any(
+        _SPEECH_LINE.search(str(line)) for line in logs)
+
+
 STALLED_SECONDS = {"parts": 300}   # a video part arrives whole, after minutes on a slow line
 
 
-def download_line(d, now) -> str:
-    """How the download of a link is going, from /api/status ``download``; "" without one."""
-    if not isinstance(d, dict):
-        return ""
-    what, parts = d.get("what"), f"{d.get('have', 0)} of {d.get('of', 0)} video parts"
+def download_line(d, now, status="processing") -> str:
+    """The step of ``stage_text`` that says how the download of a link is going."""
+    what, parts = d["what"], f"{d.get('have', 0)} of {d.get('of', 0)} video parts"
+    label = f"Downloading {parts if what == 'parts' else what}"
     if d.get("done"):
-        return (f"⬇️ {parts if what == 'parts' else 'Audio' if what == 'audio' else 'Video'} downloaded in "
-                f"{fmt_duration(d.get('secs') or 0)}")
+        return f"✅ {label} {fmt_duration(d.get('secs') or 0)}"
+    if mark := {"failed": "❌", "cancelled": "🛑"}.get(status):
+        return f"{mark} {label}"
+    out = f"⏳ {label}"
     if d.get("asking"):
-        out = "⬇️ Asking the site for the video"
-    elif what == "parts":
-        out = f"⬇️ Downloading: {parts}"
-    else:
+        out += ": asking the site for it"
+    elif what != "parts":
         have, total = d.get("bytes") or 0, d.get("total")
-        size = f"{have * 100 // total}% of {total / 1e6:.0f} MB" if total else f"{have / 1e6:.0f} MB"
-        out = f"⬇️ Downloading {what}: {size}"
+        out += f": {have * 100 // total}% of {total / 1e6:.0f} MB" if total else f": {have / 1e6:.0f} MB"
         if d.get("speed"):
             out += f", {d['speed'] / 1e6:.1f} MB/s"
         if d.get("eta") is not None:
@@ -1674,11 +1698,8 @@ class IntakeBot:
                 cur = stage_starts(st, logs)[0]
                 seen.setdefault(cur, now)
                 text = stage_text(self._head(short, st, cur, body), st, logs,
-                                  body.get("log_times"), now, queued_at, seen)
-                loading = st == "processing" and isinstance(body.get("download"), dict)
-                if loading and (line := download_line(body["download"], now)):
-                    text += "\n" + line
-                loading = loading and not body["download"].get("done")
+                                  body.get("log_times"), now, queued_at, seen, body.get("download"))
+                loading = st == "processing" and any(not d.get("done") for d in downloads(body.get("download")))
                 moved = (st, cur) != key
                 key, interval = (st, cur), 15.0 if moved else min(60.0, interval * 1.5)
                 if st in ("queued", "processing"):
@@ -1716,6 +1737,8 @@ class IntakeBot:
             return cls._failure(short, body)
         if st == "cancelled":
             return f"Job {short}: cancelled"
+        if st == "processing" and downloading(body.get("download"), body.get("logs") or []):
+            return f"Job {short}: downloading"
         return f"Job {short}: " + ("processing" if st == "processing" and cur == 0
                                    else STAGE_LABELS[cur].lower())
 
@@ -2373,6 +2396,8 @@ class IntakeBot:
         cur, starts = stage_starts("processing", body.get("logs") or [], body.get("log_times"))
         if not cur:
             return "processing"
+        if downloading(body.get("download"), body.get("logs") or []):
+            return "downloading"
         since = starts[cur]
         took = f" ({fmt_duration(self.now().timestamp() - since)} so far)" if since is not None else ""
         return STAGE_LABELS[cur].lower() + took
