@@ -512,6 +512,75 @@ def web(rig, monkeypatch):
     return TestClient(app_module.app, base_url="http://localhost:8010")
 
 
+def test_the_running_panel_says_where_work_comes_from(web, rig, monkeypatch):
+    from silentshorts.api import app as app_module
+    job = {"status": "processing", "logs": [], "cmd": ["x", "-i", "up/1_a.mp4"]}
+    monkeypatch.setattr(app_module, "jobs", {"j-web": job, "j-chat": job, "j-drive": job})
+    monkeypatch.setattr(app_module, "_rerender_locks", {})
+    rig.bot.jobs["42"] = ["j-chat"]
+    queue = rig.bot.data["queue"]
+    queue["drive_run"] = {"file_id": "f1", "name": "v.mp4", "job_id": "j-drive"}
+    body = web.get("/api/jobs/active").json()
+    assert {j["job_id"]: j["origin"] for j in body["jobs"]} == {
+        "j-web": "web", "j-chat": "telegram", "j-drive": "drive"}
+    assert body["drive"] is None and body["edits"] == [] and body["now"] > 0   # its job says it all
+    app_module.jobs.pop("j-drive")
+    assert web.get("/api/jobs/active").json()["drive"]["step"] == "saving"
+    del queue["drive_run"]["job_id"]
+    assert web.get("/api/jobs/active").json()["drive"] == {"name": "v.mp4", "step": "fetching", "error": None}
+
+
+def test_waiting_drive_videos_are_listed_apart_from_jobs_and_can_be_dropped(web, rig, monkeypatch):
+    from silentshorts.api import app as app_module
+    monkeypatch.setattr(app_module, "jobs", {})
+    rig.bot.data["queue"]["drive_asked"] = [{"file_id": "f1", "name": "a.mp4", "options": {}},
+                                            {"file_id": "f2", "name": "b.mp4", "options": {}}]
+    rig.bot.drive_waiting = [{"file_id": "f2", "name": "b.mp4"}, {"file_id": "f3", "name": "c.mp4"}]
+    body = web.get("/api/jobs/active").json()
+    assert body["jobs"] == []                            # the Drive watcher waits while there are jobs
+    assert [(w["name"], w["can_cancel"]) for w in body["waiting"]] == [
+        ("a.mp4", True), ("b.mp4", False), ("c.mp4", False)]
+    assert web.post("/api/jobs/waiting/f1/cancel").status_code == 200
+    assert [a["file_id"] for a in rig.bot.data["queue"]["drive_asked"]] == ["f2"]
+    assert web.post("/api/jobs/waiting/f1/cancel").status_code == 404
+
+
+def test_the_running_panel_works_without_the_bot(web, rig, monkeypatch):
+    from silentshorts.api import app as app_module
+    monkeypatch.setattr(app_module, "jobs", {"j1": {"status": "processing", "logs": []}})
+    monkeypatch.setattr(pq, "_bot", None)
+    body = web.get("/api/jobs/active").json()
+    assert body["jobs"][0]["origin"] == "web" and body["waiting"] == [] and body["drive"] is None
+    assert web.post("/api/jobs/waiting/f1/cancel").status_code == 404
+
+
+def test_automatic_mode_lists_what_waits_in_the_folder(rig):
+    drive_on(rig)
+    rig.google.add("a.mp4", F["input"])
+    rig.active = [{"job_id": "x"}]
+    tick(rig)
+    assert [w["name"] for w in rig.bot.drive_waiting] == ["a.mp4"]
+    ga.set_drive(enabled=False)
+    tick(rig)
+    assert rig.bot.drive_waiting == []
+
+
+def test_a_video_dropped_while_the_watcher_looks_is_not_started(rig):
+    drive_on(rig)
+    ga.set_drive(enabled=False)
+    ident = rig.google.add("a.mp4", F["input"])
+    rig.bot.data["queue"]["drive_asked"] = [{"file_id": ident, "name": "a.mp4", "options": {}}]
+    real = rig.bot._api
+
+    async def api(c, method, path, **kw):
+        if path == "/api/jobs/active":
+            assert pq.forget_asked(ident)                # the user cancels it at this moment
+        return await real(c, method, path, **kw)
+    rig.bot._api = api
+    tick(rig)
+    assert not rig.jobs and rig.google.tree(F["input"]) == ["a.mp4"]
+
+
 def test_connecting_over_http(web, rig):
     r = web.post("/api/google/connect", json={"kind": "youtube", "origin": "http://localhost:8010",
                                               "client_id": CID, "client_secret": SECRET})

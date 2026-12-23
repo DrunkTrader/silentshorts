@@ -749,6 +749,7 @@ class IntakeBot:
         self.now = lambda: datetime.now(timezone.utc)
         self.offset = 0
         self.jobs: dict = {}      # str(chat_id) -> last 20 job ids
+        self.drive_waiting: list = []   # videos in the Drive input folder at the last look
         self.data = {k: {} for k in STATE_KEYS}
         self.ignored = 0
         self._tasks: set = set()

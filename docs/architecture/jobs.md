@@ -162,10 +162,16 @@ completed / failed / cancelled 409.
 - Both paths delete `.resume.json` and write `.cancelled`, so a restart neither
   resumes the job nor recovers it as completed.
 - `GET /api/jobs/active` lists the queued and processing jobs (`job_id`,
-  `status`, `position`, `stage`, `source`, `started_at`).
+  `status`, `position`, `stage`, `source`, `started_at`, `origin`: `web`,
+  `telegram` or `drive`). Work that is not a job is next to the list, never in it
+  (the Drive watcher starts a video only when `jobs` is empty): `edits`, `uploads`,
+  `drive` (the Drive video being copied) and `waiting` (Drive videos in line).
+  `POST /api/jobs/waiting/{file_id}/cancel` takes one that was asked for out of
+  the line.
 
 The dashboard treats `cancelled` like a failure (stops polling, shows the
-log line); it has no Cancel button. The Telegram bot has one.
+log line). Its "Running now" panel (`JobsPanel.jsx`) lists all of the above with
+Open and Cancel; the Telegram bot has `/jobs`.
 
 ## Restarts
 

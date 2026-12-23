@@ -8,6 +8,7 @@ import ResultCard from './components/ResultCard';
 import ProcessingAnimation from './components/ProcessingAnimation';
 import StatusChip from './components/StatusChip';
 import JobTimeline from './components/JobTimeline';
+import JobsPanel from './components/JobsPanel';
 import Skeleton from './components/ui/Skeleton';
 import { deriveStage } from './lib/jobStage';
 import ClipEditor from './components/ClipEditor';
@@ -187,6 +188,8 @@ function App() {
   const [sessionRecovered, setSessionRecovered] = useState(false);
   // Clip editor overlay: index of the clip being edited, or null.
   const [editingClip, setEditingClip] = useState(null);
+  // How much the server is working on or has in line, for the menu.
+  const [runningCount, setRunningCount] = useState(0);
   const [reframingClip, setReframingClip] = useState(null);
 
   // Silent-success "saved" states for the settings key inputs (docs/design.md: no alert popups)
@@ -368,10 +371,12 @@ function App() {
 
   useEffect(() => {
     let interval;
+    let live = true;
     if (status === 'processing' && jobId) {
       interval = setInterval(async () => {
         try {
           const data = await pollJob(jobId);
+          if (!live) return; // another job was opened while this answer was on its way
           console.log("Job status:", data);
 
           // Update results if available (real-time)
@@ -408,7 +413,7 @@ function App() {
         }
       }, 2000);
     }
-    return () => clearInterval(interval);
+    return () => { live = false; clearInterval(interval); };
   }, [status, jobId]);
 
   // A server running the moment picker on a local LLM (LLM_BASE_URL) needs no
@@ -528,12 +533,24 @@ function App() {
     localStorage.removeItem(SESSION_KEY);
   };
 
+  // Show a job of the running panel in the workspace; polling fills it in.
+  const openJob = (id) => {
+    handleReset();
+    setEditingClip(null);
+    setReframingClip(null);
+    lastRequestRef.current = null;
+    setProcessingMedia({ type: 'server', payload: `/api/source/${id}` });
+    setJobId(id);
+    setServerStatus('queued');
+    setStatus('processing');
+  };
+
   // --- UI Components ---
 
   // One nav definition drives the desktop rail and the phone's bottom tab bar.
   const publishQueueAvailable = usePublishQueueAvailable();
   const navItems = [
-    { id: 'dashboard', icon: Scissors, label: 'Clip Generator', short: 'clips' },
+    { id: 'dashboard', icon: Scissors, label: 'Clip Generator', short: 'clips', count: runningCount },
     ...(publishQueueAvailable ? [{ id: 'publish-queue', icon: Calendar, label: 'Publish queue', short: 'queue' }] : []),
     { id: 'settings', icon: Settings, label: 'Settings', short: 'settings' },
   ];
@@ -564,6 +581,11 @@ function App() {
             >
               <NavIcon size={18} className={`shrink-0 ${isActive ? 'text-brass' : ''}`} />
               <span className={`text-[13px] sr-only lg:not-sr-only lg:block flex-1 text-left truncate ${isActive ? 'font-medium' : ''}`}>{item.label}</span>
+              {item.count > 0 && (
+                <span className="absolute top-1 right-1 lg:static min-w-4 px-1 rounded-full bg-brass/20 text-brass text-[10px] leading-4 text-center tabular">
+                  {item.count}<span className="sr-only"> running or waiting</span>
+                </span>
+              )}
             </button>
           );
         })}
@@ -600,7 +622,7 @@ function App() {
               className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-1 py-2 min-h-[56px] transition-colors ${isActive ? 'text-ink' : 'text-muted active:text-ink2'}`}
             >
               <NavIcon size={19} className={isActive ? 'text-brass' : ''} />
-              <span className="text-[11px] leading-none truncate max-w-full px-0.5">{item.short}</span>
+              <span className="text-[11px] leading-none truncate max-w-full px-0.5">{item.short}{item.count > 0 && ` (${item.count})`}</span>
             </button>
           );
         })}
@@ -692,6 +714,8 @@ function App() {
             </button>
           </div>
         )}
+
+        <JobsPanel visible={activeTab === 'dashboard'} openJobId={status === 'idle' ? null : jobId} onOpen={openJob} onCount={setRunningCount} />
 
         {/* Main Workspace */}
         <div className="flex-1 overflow-hidden relative">

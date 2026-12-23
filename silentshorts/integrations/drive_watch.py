@@ -68,6 +68,8 @@ class DriveWatch:
         """One round; False when the app is still starting. Never raises: what went
         wrong is shown, and tried again later."""
         account = ga.drive()
+        if not (account and account["enabled"]):
+            self.bot.drive_waiting = []
         if not account and not self.run:
             pq.set_drive_state(None)
             return True
@@ -118,6 +120,8 @@ class DriveWatch:
         # The ones someone asked for go first; the others only in automatic mode.
         order = list(asked)
         videos.sort(key=lambda f: order.index(f["id"]) if f["id"] in asked else len(order))
+        self.bot.drive_waiting = [{"file_id": f["id"], "name": str(f.get("name") or "video")[:200]}
+                                  for f in videos] if account["enabled"] else []
         for f in videos:
             if f["id"] not in asked and not account["enabled"]:
                 return
@@ -131,6 +135,8 @@ class DriveWatch:
             status, body = await self.bot._api(c, "GET", "/api/jobs/active")
             if status != 200 or body.get("jobs"):
                 return   # one job at a time on this server: it waits its turn
+            if f["id"] in asked and all(a["file_id"] != f["id"] for a in self.bot.data["queue"]["drive_asked"]):
+                return   # taken out of the line while this round looked around
             run = {"file_id": f["id"], "name": str(f.get("name") or "video")[:200],
                    "account": account["id"], "folders": folders, "tries": 0,
                    "options": (asked.get(f["id"]) or {}).get("options")}
