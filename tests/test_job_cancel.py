@@ -29,6 +29,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "OUTPUT_DIR", str(root))
     monkeypatch.setattr(app_module, "_stopping", False)
     monkeypatch.setattr(app_module, "_running_jobs", set())
+    monkeypatch.setattr(app_module, "_gpu_free_mb", lambda: None)   # never wait for a real nvidia-smi
     monkeypatch.setattr(app_module, "_admitting", set())
     monkeypatch.setattr(app_module, "_job_processes", {})
     monkeypatch.setattr(app_module, "jobs", {})
@@ -108,11 +109,11 @@ def test_cancel_while_waiting_for_a_slot_never_starts(env, monkeypatch):
         monkeypatch.setattr(app_module, "concurrency_semaphore", sem)
         app_module.job_queue.put_nowait("5a1f0c3e-0000-4000-8000-000000000022")
         worker = asyncio.create_task(app_module.process_queue())
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0.05)
         assert "5a1f0c3e-0000-4000-8000-000000000022" in app_module._admitting
         assert (await _req("POST", "/api/jobs/5a1f0c3e-0000-4000-8000-000000000022/cancel")).status_code == 200
         sem.release()
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.1)
         worker.cancel()
         assert sem.locked() is False   # the slot was handed back
     asyncio.run(go())

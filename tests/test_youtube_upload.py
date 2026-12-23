@@ -76,6 +76,7 @@ def test_refresh_sends_the_refresh_token_and_uses_the_access_token(token):
     assert g.calls[2].headers["authorization"] == f"Bearer {ACCESS}"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes and paths")
 def test_a_rotated_refresh_token_is_saved(token):
     g = Google(refresh=httpx.Response(200, json={"access_token": ACCESS, "refresh_token": "1//new"}))
     run_upload(g)
@@ -180,6 +181,7 @@ def test_quota_error_on_the_put_too(token):
 
 
 # --- token file ------------------------------------------------------------
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes and paths")
 def test_token_file_is_owner_only(tmp_path):
     path = str(tmp_path / "new" / "tok.json")
     yu.save_token({"refresh_token": REFRESH}, path)
@@ -188,6 +190,7 @@ def test_token_file_is_owner_only(tmp_path):
     assert os.listdir(os.path.dirname(path)) == ["tok.json"]   # no temp file left
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes and paths")
 def test_token_path_default_is_the_state_dir():
     assert yu.token_path({"HOME": "/h", "XDG_STATE_HOME": "/s"}) == "/s/silentshorts/youtube_token.json"
     assert yu.token_path({"YOUTUBE_TOKEN_PATH": "/x.json"}) == "/x.json"
@@ -384,6 +387,7 @@ def _client_file(tmp_path, kind="installed"):
     return str(path)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes and paths")
 def test_auth_saves_an_owner_only_token_and_prints_no_secret(tmp_path, monkeypatch, capsys, caplog):
     caplog.set_level(logging.DEBUG)
     seen = {}

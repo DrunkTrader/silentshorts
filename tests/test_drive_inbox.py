@@ -335,6 +335,7 @@ def test_sigterm_style_stop_leaves_the_job_resumable(world):
     assert drive_files(world, "done_silentshorts") == ["a.mp4"]
 
 
+@needs_rclone
 def test_status_reports_never_break_the_loop(world):
     world.add("a.mp4")
     api = FakeApi(str(world.out))

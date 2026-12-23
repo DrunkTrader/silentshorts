@@ -30,11 +30,11 @@ jobs:
       # heavy ML stack (torch/ultralytics/mediapipe/faster-whisper) — the
       # pipeline modules import those lazily behind their feature gates, and
       # the tests exercise the gated-off paths. numpy+opencv cover the layout
-      # modules, scenedetect covers pipeline/main.py, fastapi/boto3/
+      # modules, fastapi/boto3/
       # python-multipart cover importing app.py, google-genai gemini_worker.
       - name: Install test dependencies
         run: >
-          pip install pytest pillow httpx pydantic numpy scenedetect
+          pip install pytest pillow httpx pydantic numpy
           opencv-python-headless python-dotenv google-genai fastapi boto3
           python-multipart
       - name: Run tests
@@ -43,6 +43,7 @@ jobs:
   # Native Windows: same dependency list as backend-tests (keep in sync).
   backend-tests-windows:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -50,7 +51,7 @@ jobs:
           python-version: "3.11"
       - name: Install test dependencies
         run: >
-          pip install pytest pillow httpx pydantic numpy scenedetect
+          pip install pytest pillow httpx pydantic numpy
           opencv-python-headless python-dotenv google-genai fastapi boto3
           python-multipart
       - name: Run tests

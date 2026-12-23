@@ -22,7 +22,7 @@ pytest tests/ -v                 # CI runs this without the heavy ML stack
 pytest tests/test_clip_floor.py -v               # one file (add -k <name> for one test)
 
 # Light test env, same as CI (no torch/ultralytics/mediapipe/faster-whisper):
-pip install pytest pillow httpx pydantic numpy scenedetect opencv-python-headless \
+pip install pytest pillow httpx pydantic numpy opencv-python-headless \
   python-dotenv google-genai fastapi boto3 python-multipart
 ```
 

@@ -1,4 +1,5 @@
 """Layout picker and burned-subtitle probe on the pieces of a range job."""
+import os
 import pytest
 
 from silentshorts.render import burned_subtitles
@@ -75,8 +76,8 @@ def _probe(monkeypatch, w=1920, h=1080, enabled=True, captions=True):
 
 def test_wide_pieces_run_picker_on_all_pieces_and_detect_on_the_largest(monkeypatch):
     seen, band = _probe(monkeypatch)
-    assert seen["pick"] == [(["/job/" + p["file"] for p in PIECES], 31 + 32 + 33)]
-    assert seen["detect"] == ["/job/T.piece_3.mp4"] and band == 0.8
+    assert seen["pick"] == [([os.path.join("/job", p["file"]) for p in PIECES], 31 + 32 + 33)]
+    assert seen["detect"] == [os.path.join("/job", "T.piece_3.mp4")] and band == 0.8
 
 
 def test_vertical_piece_skips_picker_and_subtitle_probe(monkeypatch):
@@ -120,12 +121,12 @@ def test_range_path_never_opens_the_missing_whole_source():
     opened = []
     range_ingest.probe_pieces("/job", PIECES, 9 / 16, lambda *a: True,
                               lambda p: opened.append(p) or (1920, 1080), True)
-    assert opened == ["/job/T.piece_1.mp4"]  # the first piece, never the source
+    assert opened == [os.path.join("/job", "T.piece_1.mp4")]  # the first piece, never the source
 
 
 def test_hook_grounding_receives_absolute_start_and_end():
     import re
     from pathlib import Path
-    src = (Path(__file__).resolve().parent.parent / "silentshorts" / "pipeline" / "main.py").read_text()
+    src = (Path(__file__).resolve().parent.parent / "silentshorts" / "pipeline" / "main.py").read_text(encoding="utf-8")
     assert "hook_grounding.reground(clip_final_path, clip, transcript, start, end)" in src
     assert re.search(r"start = clip\['start'\]\s+end = clip\['end'\]", src)  # source seconds, not piece-relative

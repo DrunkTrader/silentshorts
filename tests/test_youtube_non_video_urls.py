@@ -6,6 +6,7 @@ entry. In the prod container on 17-sep-2026 one search URL held the probe
 for 2220 s and failed on an entry that "premieres in 4 days", having paid
 the per-GB proxy three times that day for the same nothing.
 """
+import os
 import sys
 import types
 
@@ -54,6 +55,7 @@ def test_pages_that_are_not_one_video_are_named(url, word):
     assert word in youtube_non_video_reason(url)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the stub runtime is a shell script")
 def test_js_runtime_follows_what_is_on_path(monkeypatch, tmp_path):
     import shutil
     from silentshorts.pipeline import yt_clients

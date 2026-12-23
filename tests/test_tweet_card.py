@@ -96,9 +96,8 @@ def test_caption_fonts_stage_a_custom_font_file(tmp_path):
     assert not os.path.exists(staged)
 
 
-def test_failed_card_render_falls_back_to_the_plain_layout(monkeypatch, tmp_path):
+def test_failed_card_render_falls_back_to_the_plain_layout(main, monkeypatch, tmp_path):
     pytest.importorskip("cv2")
-    from silentshorts.pipeline import main
 
     calls = []
     monkeypatch.setattr(main, "trim_subtitle_band", lambda path, band: path)
@@ -124,9 +123,8 @@ def test_headline_prompt_carries_the_transcript_and_the_limit():
     assert tweet_card.headline_schema()(headline="x").headline == "x"
 
 
-def test_card_headline_uses_the_llm_and_clamps_it(monkeypatch):
+def test_card_headline_uses_the_llm_and_clamps_it(main, monkeypatch):
     pytest.importorskip("cv2")
-    from silentshorts.pipeline import main
 
     monkeypatch.setattr(main.llm_backend, "active", lambda: True)
     monkeypatch.setattr(main.llm_backend, "model_name", lambda lang=None: "m")
@@ -146,9 +144,8 @@ def test_card_headline_uses_the_llm_and_clamps_it(monkeypatch):
     assert "he fell" in seen["prompt"]
 
 
-def test_card_headline_falls_back_to_the_hook_when_the_llm_fails(monkeypatch):
+def test_card_headline_falls_back_to_the_hook_when_the_llm_fails(main, monkeypatch):
     pytest.importorskip("cv2")
-    from silentshorts.pipeline import main
 
     monkeypatch.setattr(main.llm_backend, "active", lambda: True)
     monkeypatch.setattr(main.llm_backend, "model_name", lambda lang=None: "m")

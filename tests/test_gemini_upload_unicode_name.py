@@ -79,7 +79,7 @@ def test_every_whole_file_upload_goes_through_the_helper():
     offenders = []
     for name in ("silentshorts/pipeline/main.py", "silentshorts/render/editor.py",
                  "silentshorts/layouts/screencast_layout.py"):
-        src = (root / name).read_text()
+        src = (root / name).read_text(encoding="utf-8")
         if re.search(r"\.files\.upload\(", src):
             offenders.append(name)
     assert offenders == [], f"{offenders} call files.upload directly (use upload_media)"
