@@ -1180,14 +1180,14 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
 
                 {/* ---- column 1 · source ---- */}
                 {sourceOpen && (
-                    <div className="flex-1 min-w-0 flex flex-col min-h-0 gap-2"
+                    <div className="shrink-0 xl:shrink xl:flex-1 min-w-0 flex flex-col xl:min-h-0 gap-2"
                          onPointerDownCapture={() => { monRef.current = 'source'; }}
                          onFocusCapture={() => { monRef.current = 'source'; }}>
                         <p className="eyebrow shrink-0">Source</p>
                         {/* The black hugs the picture instead of the column: a wide
                             box around a short 16:9 frame is exactly the dead space
                             this layout set out to remove. */}
-                        <div className="flex-1 min-h-0 min-w-0 flex items-center justify-center">
+                        <div className="h-[38vh] xl:h-auto xl:flex-1 min-h-0 min-w-0 flex items-center justify-center">
                             <video
                                 ref={sourceRef}
                                 src={getApiUrl(edl.source.url)}
@@ -1349,7 +1349,7 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
                 <div
                     onPointerDownCapture={() => { monRef.current = 'program'; }}
                     onFocusCapture={() => { monRef.current = 'program'; }}
-                    className={`flex flex-col min-h-0 gap-2 ${sourceOpen ? 'xl:w-[26rem] 2xl:w-[30rem] xl:shrink-0' : 'flex-1'}`}>
+                    className={`shrink-0 flex flex-col xl:min-h-0 gap-2 ${sourceOpen ? 'xl:w-[26rem] 2xl:w-[30rem]' : 'xl:shrink xl:flex-1'}`}>
                     <div className="flex items-center justify-between gap-2 shrink-0">
                         <p className="eyebrow">Program</p>
                         {dirty && (
@@ -1360,7 +1360,7 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
                             </span>
                         )}
                     </div>
-                    <div className="flex-1 min-h-0 flex items-center justify-center">
+                    <div className="h-[45vh] xl:h-auto xl:flex-1 min-h-0 flex items-center justify-center">
                         <div className="h-full max-h-full aspect-[9/16] bg-black rounded-card border border-rule overflow-hidden">
                             <video
                                 ref={videoRef}
