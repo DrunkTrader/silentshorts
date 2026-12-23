@@ -12,7 +12,7 @@
         -60
       ],
       "parameters": {
-        "content": "## Drive to clips\nEvery 5 minutes, takes the oldest video in the input folder, clips it with SilentShorts and gives each clip a publish time.\n\n**Fill in `Settings`, the only node to edit.** Setup: `docs/n8n.md`.\n\n`job_options` is merged into the `/api/process` request, for example `{\"target_clips\": 5, \"layouts\": \"split\"}`.",
+        "content": "## Drive to clips\nEvery 5 minutes, takes the oldest video in the input folder (if SilentShorts is not busy), clips it with SilentShorts and gives each clip a publish time.\n\n**Fill in `Settings`, the only node to edit.** Setup: `docs/n8n.md`.\n\n`job_options` is merged into the `/api/process` request, for example `{\"target_clips\": 5, \"layouts\": \"split\"}`.",
         "width": 460,
         "height": 300,
         "color": 4
@@ -24,8 +24,8 @@
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [
-        1840,
-        780
+        2840,
+        800
       ],
       "parameters": {
         "content": "A video that fails moves to the failed folder and the run shows red with the reason. To retry, move it back to the input folder. Other videos are not affected.",
@@ -234,13 +234,65 @@
       }
     },
     {
+      "id": "083ac9bb-244d-52b5-9e6f-3b6100fcebae",
+      "name": "Read active jobs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1400,
+        400
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Settings').first().json.api_base }}/api/jobs/active",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "20e3a302-10af-56d3-aa9e-9376ccf1e155",
+      "name": "SilentShorts busy?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1600,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "3ce2a849-e12a-5f0e-86c7-cff46fe1625d",
+              "leftValue": "={{ $json.jobs.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
       "id": "9c70dd85-dde6-5964-b87e-be82e222f183",
       "name": "Claim video",
       "type": "n8n-nodes-base.googleDrive",
       "typeVersion": 3,
       "position": [
-        1420,
-        400
+        1800,
+        500
       ],
       "parameters": {
         "authentication": "oAuth2",
@@ -272,8 +324,8 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1620,
-        400
+        2020,
+        500
       ],
       "parameters": {
         "method": "POST",
@@ -294,8 +346,8 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1820,
-        400
+        2220,
+        500
       ],
       "parameters": {
         "method": "GET",
@@ -324,8 +376,8 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        2020,
-        400
+        2420,
+        500
       ],
       "parameters": {
         "method": "PUT",
@@ -353,8 +405,8 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        2220,
-        400
+        2620,
+        500
       ],
       "parameters": {
         "method": "POST",
@@ -374,8 +426,8 @@
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
       "position": [
-        2420,
-        400
+        2820,
+        500
       ],
       "parameters": {
         "amount": 70,
@@ -389,8 +441,8 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        2620,
-        400
+        3020,
+        500
       ],
       "parameters": {
         "method": "GET",
@@ -412,8 +464,8 @@
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.2,
       "position": [
-        2820,
-        400
+        3220,
+        500
       ],
       "parameters": {
         "rules": {
@@ -482,7 +534,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3060,
+        3460,
         300
       ],
       "parameters": {
@@ -504,7 +556,7 @@
       "type": "n8n-nodes-base.googleDrive",
       "typeVersion": 3,
       "position": [
-        3280,
+        3660,
         200
       ],
       "parameters": {
@@ -537,7 +589,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        3480,
+        3860,
         200
       ],
       "parameters": {
@@ -571,7 +623,7 @@
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        3700,
+        4060,
         200
       ],
       "parameters": {
@@ -584,7 +636,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        3060,
+        3460,
         620
       ],
       "parameters": {
@@ -607,7 +659,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3260,
+        3660,
         620
       ],
       "parameters": {
@@ -624,12 +676,34 @@
       "onError": "continueRegularOutput"
     },
     {
+      "id": "c9075103-3fd3-510c-8ed4-50cefd6796e7",
+      "name": "Drop upload",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3860,
+        620
+      ],
+      "parameters": {
+        "method": "DELETE",
+        "url": "={{ $('Settings').first().json.api_base }}/api/uploads/{{ $('Reserve upload').isExecuted ? $('Reserve upload').first(0)?.json?.upload_id ?? 'none' : 'none' }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
       "id": "9efc0a52-e6d2-5c9b-a137-421c9f793cf2",
       "name": "Move to failed",
       "type": "n8n-nodes-base.googleDrive",
       "typeVersion": 3,
       "position": [
-        3460,
+        4060,
         620
       ],
       "parameters": {
@@ -663,7 +737,7 @@
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        3660,
+        4260,
         620
       ],
       "parameters": {
@@ -747,6 +821,29 @@
             "index": 0
           }
         ],
+        [
+          {
+            "node": "Read active jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read active jobs": {
+      "main": [
+        [
+          {
+            "node": "SilentShorts busy?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SilentShorts busy?": {
+      "main": [
+        [],
         [
           {
             "node": "Claim video",
@@ -939,6 +1036,17 @@
       ]
     },
     "Cancel job": {
+      "main": [
+        [
+          {
+            "node": "Drop upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drop upload": {
       "main": [
         [
           {

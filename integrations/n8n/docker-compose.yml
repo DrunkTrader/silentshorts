@@ -14,8 +14,9 @@ services:
       N8N_PORT: ${N8N_PORT:-5678}
       GENERIC_TIMEZONE: ${TELEGRAM_TIMEZONE:-UTC}
       TZ: ${TELEGRAM_TIMEZONE:-UTC}
-      # Videos go to disk, not memory, and the files of failed runs go after 3 days.
+      # Videos go to disk, not memory. Runs that work keep nothing, failed ones 3 days.
       N8N_DEFAULT_BINARY_DATA_MODE: filesystem
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
       EXECUTIONS_DATA_MAX_AGE: 72
     volumes:
       - n8n_data:/home/node/.n8n

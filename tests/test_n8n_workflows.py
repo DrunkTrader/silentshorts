@@ -34,7 +34,7 @@ def test_the_drive_flow_asks_for_a_schedule_and_only_calls_known_endpoints():
     urls = {n["parameters"]["url"].split("}}", 1)[1].split("/{{")[0]
             for n in known.values() if ".api_base }}" in str(n["parameters"].get("url"))}
     assert urls == {"/api/publish-queue", "/api/uploads", "/api/process", "/api/status", "/api/jobs",
-                    "/api/publish-queue/enqueue"}
+                    "/api/jobs/active", "/api/publish-queue/enqueue"}
 
 
 def test_the_upload_webhook_checks_a_header_and_answers_itself():

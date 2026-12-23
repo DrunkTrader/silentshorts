@@ -121,7 +121,7 @@ file.
 | `input_folder`, `processing_folder`, `done_folder`, `failed_folder` | folder links |
 | `api_base` | the SilentShorts API, change it if yours is not on port 8000 |
 | `job_options` | extra options for `/api/process`, for example `{"target_clips": 5, "layouts": "split"}`. Empty uses your saved defaults |
-| `job_timeout_hours` | give up on a video after this long, waiting in line included (default 12) |
+| `job_timeout_hours` | give up on a video after this long (default 12) |
 
 ### 6. Test with one short video
 
@@ -139,7 +139,8 @@ such videos in the folder.
   days ahead. A time that already has a clip is skipped, and so is a day (UTC)
   that has reached `YOUTUBE_DAILY_CAP` (default 6). Clips that find no slot wait
   in the queue without a time, and the run shows red and says so.
-- **One video per run.** A video that fails moves to the failed folder, with the
+- **One video at a time.** While SilentShorts works on any job, new videos wait in
+  the input folder. A video that fails moves to the failed folder, with the
   reason in n8n under Executions. The next videos carry on. To retry, move the
   file back to the input folder.
 - **No duplicates.** A video whose clips are in the queue is not processed again:
@@ -179,7 +180,7 @@ private, and you change it in YouTube Studio.
 | Clip failed: `n8n answered HTTP 403` | The Header Auth value differs from `N8N_WEBHOOK_SECRET` |
 | Clip failed: `unknown error` or `n8n did not answer` | The YouTube upload workflow is not published, or n8n is not running |
 | Clip failed: `YouTube: Forbidden` | The daily quota is used up, YouTube Data API v3 is not enabled, or the account has no channel. Then press Retry on the clip |
-| A video is not picked up | It must be directly in the input folder, and Drive must list it as a video |
+| A video is not picked up | SilentShorts may be busy with another job. Otherwise it must be directly in the input folder, and Drive must list it as a video |
 | A video stays in processing | Look under Executions. If no run is waiting for it, move it back to input |
 | `the job took too long` | Raise `job_timeout_hours` |
 | Clips have no time | The run's message says why: uploads are off, or no free slot in 60 days |
