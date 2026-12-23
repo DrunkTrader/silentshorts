@@ -97,6 +97,8 @@ in a group, list the members' user ids too).
   (it imports the server's import folder first, see below). Send a video or
   a video file with the caption `/save <name>` to add it (name rules as for
   presets).
+- `/music` lists the background music tracks, and
+  `/music <job> <percent|off>` changes a finished job (see below).
 - `/help` shows the commands.
 
 ## Job progress
@@ -151,6 +153,7 @@ ticked); picking one edits the panel and goes back.
 | Hindi text | hinglish, devanagari | `hindi_script` (captions and copy of Hindi jobs; see `architecture/hindi.md`) |
 | YouTube privacy | private, unlisted, public | not sent; used by the upload below |
 | Split screen | off, on | not sent; applied after the job (below) |
+| Music | off, or a saved track, at 5, 10, 15, 20, 30, 50 % or a typed percentage (default 10) | `music_id` + `music_volume`, only with a track |
 
 Actions: Start, Save as preset, Load preset, Cancel. Every button press is
 answered; presses from a chat OR a user not in `TELEGRAM_ALLOWED_CHAT_IDS` get
@@ -240,6 +243,46 @@ panel's own.
 
 Presets are per chat, in the bot's state file.
 
+## Background music
+
+A track plays under a clip's sound at a percentage of the clip's own loudness
+(10 means the same for a quiet song and a loud one). Songs you do not own can
+get a copyright claim on YouTube.
+
+**In a job panel** (and in `/drive` and `/input`), the Music row opens: Off, the
+saved tracks (✓ on the chosen one), 🔗 Send a link, 📤 Send a file, the volume
+buttons and ⌨️ Type a number. Opening it also imports the server's music folder.
+Presets and the Drive settings keep the track and the volume. If the track was
+deleted meanwhile, the panel says so and turns music off: press Start to go on
+without it, or choose again. A Drive video that starts by itself is then made
+without music, and the bot says so.
+
+**Adding a track.** After Send a link or Send a file, the next link or file is
+added to the library and chosen; it never starts a job. A file is Telegram
+audio, a voice message, an audio file or a video (its sound is used), up to
+20 MB (the Bot API limit): for a bigger one send a link or add it in the web
+app. An audio's performer and title name the track.
+
+**`/music`** lists the tracks with a 🗑 delete button (with a confirm) and offers
+the same two ways to add one. Clips that already have a deleted track keep it.
+
+**Finished clips.**
+
+- 🎵 Music under a clip opens the same choice in a new message; ✅ Send updated
+  clip applies it and sends the new version. Uploaded and skipped clips have no
+  button.
+- `/music <job> <percent>` changes the volume of every clip of the job; a clip
+  without music gets the job's own track, if it was started with one.
+  `/music <job> off` removes the music. Put a clip number before the last word
+  for one clip: `/music <job> 2 15`. The updated clips already in the chat are
+  sent again; the ones behind Show more arrive updated when asked for.
+- `/cut` on a job with music gives the new clip the same track and volume.
+- A queued or scheduled clip is uploaded as it is at upload time. Copies saved
+  to Drive earlier are not updated.
+
+The bot uses `GET/POST /api/music`, `POST /api/music/import`,
+`DELETE /api/music/{id}` and `POST /api/clip/music`.
+
 ## Approval and upload to YouTube (webhook receiver)
 
 YouTube upload needs a webhook receiver that implements the multipart
@@ -247,9 +290,9 @@ contract below. The API ships one: point `N8N_UPLOAD_WEBHOOK_URL` at
 `http://127.0.0.1:<API port>/api/integrations/youtube/upload`, set
 `N8N_WEBHOOK_SECRET`, and sign in to YouTube once (setup in
 [youtube-upload.md](youtube-upload.md)). An n8n workflow for the same contract is in
-[n8n.md](n8n.md); any other compatible receiver works too. With both set, each clip gets four buttons: Upload to YouTube,
-Skip, Edit title, Schedule upload. Without the URL (or with the URL but no
-secret) the clips come without buttons and `/help` says so.
+[n8n.md](n8n.md); any other compatible receiver works too. With both set, each clip gets the buttons Upload to YouTube,
+Skip, Edit title, Schedule upload and 🎵 Music. Without the URL (or with the URL
+but no secret) the clips come with 🎵 Music only and `/help` says so.
 
 - Edit title: the next text message becomes the clip's title (100 chars max).
 - Upload: the clip's message turns to "⏳ Uploading…", then to
@@ -318,10 +361,12 @@ atomically:
   "offset": 0,                      # next getUpdates offset
   "jobs": {"<chat>": ["<job id>"]}, # last 20 per chat, for /schedule
   "panels": {"<chat>": {"<message id>": {"src": {"url": ...} | {"file": {...}}, "s": {settings}}}},
+      # a clip's Music message: {"clip": "<job id>:<index>", "head", "s": {"music", "mvol"}}
   "presets": {"<chat>": {"<name>": {settings}}},
   "default_preset": {"<chat>": "<name>"},
   "awaiting": {"<chat>": {"kind": "name" | "overwrite" | "title" | "when"
-                          | "split_video" | "split_link" | "split_offset", ...}},
+                          | "split_video" | "split_link" | "split_offset"
+                          | "mu_link" | "mu_file" | "mu_vol", ...}},
   "job_settings": {"<job id>": {settings, "queued_at", "msg", "more", "more_sent"}},
       # last 200; queued_at: epoch s; msg / more: the job's status and "Show more" messages
       # (a reply to either names the job for /cut); more_sent: Show more was pressed
@@ -337,8 +382,9 @@ A clip's `state` is `""`, `scheduled`, `uploading`, `uploaded`, `failed` or
 keep for the clip.
 
 `settings` is `{"cap", "lay", "fmt", "hook", "n", "len", "lng", "hs", "priv", "spl", "pos",
-"rat", "aud", "off", "src", "tc", "ts"}`; `src` is `{"id", "name"}` of a library item or
-null.
+"rat", "aud", "off", "src", "tc", "ts", "music", "mvol"}`; `src` is `{"id", "name"}` of a
+library item or null, `music` the same for a track and `mvol` its percentage. A job's
+settings also get `music_off` after `/music <job> off`, so a later `/cut` has none.
 
 ## Clip delivery
 

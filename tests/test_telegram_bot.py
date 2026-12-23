@@ -561,7 +561,7 @@ def test_clip_has_approval_buttons_and_upload_posts_exact_contract(tmp_path):
     sent = r.named("sendVideo")[0]
     kb = json.loads(multipart_fields(sent)["reply_markup"])["inline_keyboard"]
     datas = [b["callback_data"] for row in kb for b in row]
-    assert datas == [f"u:{JOB}:0", f"k:{JOB}:0", f"t:{JOB}:0", f"q:{JOB}:0"]
+    assert datas == [f"u:{JOB}:0", f"k:{JOB}:0", f"t:{JOB}:0", f"q:{JOB}:0", f"mc:{JOB}:0"]
     press(r, f"u:{JOB}:0", wait=True)
     post = r.named("POST /webhook/abc-secret-path")[0]
     assert post.headers["X-SilentShorts-Secret"] == SECRET
@@ -595,7 +595,8 @@ def test_no_double_upload(tmp_path):
 def test_upload_hidden_when_webhook_unset(tmp_path):
     r = up_rig(tmp_path, n8n_url="")
     deliver_job(r)
-    assert "reply_markup" not in multipart_fields(r.named("sendVideo")[0])
+    markup = json.loads(multipart_fields(r.named("sendVideo")[0])["reply_markup"])
+    assert kb_datas(markup["inline_keyboard"]) == [f"mc:{JOB}:0"]
     run(r.bot.handle_update(msg("/help")))
     assert "Upload to YouTube is off" in r.texts()[-1]
     press(r, f"u:{JOB}:0")
@@ -1095,7 +1096,7 @@ def test_quick_choices_are_kolkata_instants(tmp_path):
     menu = last_json(r, "editMessageReplyMarkup")["reply_markup"]["inline_keyboard"]
     assert "today 20:00" not in [b["text"] for row in menu for b in row]
     press(r, f"qb:{KEY}")   # Back: the normal buttons again
-    assert kb_datas(last_json(r, "editMessageCaption")["reply_markup"]["inline_keyboard"])[-1] == f"q:{KEY}"
+    assert kb_datas(last_json(r, "editMessageCaption")["reply_markup"]["inline_keyboard"])[-2] == f"q:{KEY}"
 
 
 def test_confirmation_text_and_yes_no(tmp_path):
@@ -1111,7 +1112,7 @@ def test_confirmation_text_and_yes_no(tmp_path):
     assert rec_of(r)["state"] == "scheduled" and rec_of(r)["at"] == "2026-11-14T14:30:00+00:00"
     cap = last_json(r, "editMessageCaption")
     assert "🗓 Scheduled for Sat 14 Nov 2026 20:00 Asia/Kolkata" in cap["caption"]
-    assert kb_datas(cap["reply_markup"]["inline_keyboard"]) == [f"qc:{KEY}", f"u:{KEY}", f"t:{KEY}"]
+    assert kb_datas(cap["reply_markup"]["inline_keyboard"]) == [f"qc:{KEY}", f"u:{KEY}", f"t:{KEY}", f"mc:{KEY}"]
     assert r.named(HOOK) == []
 
 
@@ -1204,7 +1205,7 @@ def test_cancel_upload_now_and_edit_title_before_the_run(tmp_path):
     press(r, f"qc:{KEY}")
     cap = last_json(r, "editMessageCaption")
     assert "Scheduled" not in cap["caption"] and rec_of(r)["state"] == "" and "at" not in rec_of(r)
-    assert kb_datas(cap["reply_markup"]["inline_keyboard"]) == [f"u:{KEY}", f"k:{KEY}", f"t:{KEY}", f"q:{KEY}"]
+    assert kb_datas(cap["reply_markup"]["inline_keyboard"]) == [f"u:{KEY}", f"k:{KEY}", f"t:{KEY}", f"q:{KEY}", f"mc:{KEY}"]
     r.clock[0] = NOW + timedelta(hours=2)
     due(r)
     assert r.named(HOOK) == []            # cancelled: nothing runs
@@ -1252,7 +1253,7 @@ def test_failed_scheduled_upload_offers_buttons_again(tmp_path):
     due(r)
     cap = last_json(r, "editMessageCaption")
     assert "Upload failed: quota" in cap["caption"] and SECRET not in cap["caption"]
-    assert kb_datas(cap["reply_markup"]["inline_keyboard"]) == [f"u:{KEY}", f"k:{KEY}", f"t:{KEY}", f"q:{KEY}"]
+    assert kb_datas(cap["reply_markup"]["inline_keyboard"]) == [f"u:{KEY}", f"k:{KEY}", f"t:{KEY}", f"q:{KEY}", f"mc:{KEY}"]
     assert rec_of(r)["state"] == "failed"
 
 
@@ -1281,7 +1282,8 @@ def test_scheduled_lists_nothing_then_the_upload(tmp_path):
 
 def test_schedule_button_hidden_and_refused_when_uploads_off(tmp_path):
     r = q_rig(tmp_path, n8n_url="")
-    assert "reply_markup" not in multipart_fields(r.named("sendVideo")[0])
+    markup = json.loads(multipart_fields(r.named("sendVideo")[0])["reply_markup"])
+    assert kb_datas(markup["inline_keyboard"]) == [f"mc:{KEY}"]
     press(r, f"q:{KEY}", f"qy:{int((NOW + timedelta(hours=1)).timestamp())}:{KEY}")
     assert rec_of(r)["state"] == "" and r.named("editMessageReplyMarkup") == []
     assert last_json(r, "answerCallbackQuery")["text"] == "Upload is off on this server."

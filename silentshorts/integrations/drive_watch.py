@@ -196,11 +196,11 @@ class DriveWatch:
                         timeout=httpx.Timeout(120.0, read=600.0, write=600.0))
         if r.status_code != 200:
             raise VideoFailed(_detail(r))
+        options = await self.bot.checked_music(c, run.get("options") or self.bot.drive_job_options())
         status, body = await self.bot._api(c, "POST", "/api/process", json={
-            **(run.get("options") or self.bot.drive_job_options()), "upload_id": slot["upload_id"], "acknowledged": True})
+            **options, "upload_id": slot["upload_id"], "acknowledged": True})
         if status != 200 or not body.get("job_id"):
             raise VideoFailed(self.bot._detail(body))
-        options = run.get("options") or self.bot.drive_job_options()
         if options.get("captions") == "false":   # for a later /cut: that clip has none either
             self.bot.data["job_settings"][body["job_id"]] = {"cap": "off"}
         self._note(run, job_id=body["job_id"])
