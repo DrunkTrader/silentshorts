@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
-import { Youtube, Instagram, ChevronDown, Check, Activity, Scissors, Settings, Plus, X, Terminal, Shield, Globe, RotateCcw, Calendar, AlertTriangle, KeyRound, Loader2, Download } from 'lucide-react';
+import { Youtube, Instagram, Check, Activity, Scissors, Settings, Plus, X, Shield, Globe, RotateCcw, Calendar, AlertTriangle, KeyRound, Loader2, Download } from 'lucide-react';
 import KeyInput from './components/KeyInput';
 import MediaInput from './components/MediaInput';
 import GoogleAccounts from './components/GoogleAccounts';
@@ -8,6 +8,7 @@ import ResultCard from './components/ResultCard';
 import ProcessingAnimation from './components/ProcessingAnimation';
 import StatusChip from './components/StatusChip';
 import JobTimeline from './components/JobTimeline';
+import JobLog from './components/JobLog';
 import JobsPanel from './components/JobsPanel';
 import Skeleton from './components/ui/Skeleton';
 import { deriveStage } from './lib/jobStage';
@@ -109,6 +110,8 @@ function App() {
   const [sourceStart, setSourceStart] = useState(0);
   // {position, ahead, eta_seconds} while the job waits in line, else null.
   const [queueInfo, setQueueInfo] = useState(null);
+  // How far the download of a link is, from /api/status.
+  const [download, setDownload] = useState(null);
   // Why the last job could not start or failed, in plain words (or '').
   const [jobError, setJobError] = useState('');
   const [apiKey, setApiKey] = useState(localStorage.getItem('gemini_key') || '');
@@ -182,7 +185,8 @@ function App() {
     status: status === 'complete' ? 'completed' : status === 'error' ? 'failed' : serverStatus,
     logs,
     queue: queueInfo,
-  }), [status, serverStatus, logs, queueInfo]);
+    download,
+  }), [status, serverStatus, logs, queueInfo, download]);
   const [processingMedia, setProcessingMedia] = useState(null);
   const [activeTab, setActiveTab] = useState('dashboard'); // one of TABS
   const [sessionRecovered, setSessionRecovered] = useState(false);
@@ -384,6 +388,7 @@ function App() {
 
           if (data.partial) setSourceStart(Number(data.partial.start_seconds) || 0);
           setServerStatus(data.status);
+          setDownload(data.download || null);
           setQueueInfo(data.status === 'queued' && data.queue ? data.queue : null);
 
           if (data.status === 'completed') {
@@ -449,6 +454,7 @@ function App() {
     setProcessingMedia(data);
     setQualityGate(null);
     setSourceStart(0);
+    setDownload(null);
 
     try {
       let body;
@@ -527,18 +533,21 @@ function App() {
     setProcessingMedia(null);
     setSourceStart(0);
     setQueueInfo(null);
+    setDownload(null);
     setJobError('');
     localStorage.removeItem(SESSION_KEY);
   };
 
   // Show a job of the running panel in the workspace; polling fills it in.
-  const openJob = (id) => {
+  const openJob = (id, source) => {
     handleReset();
     setActiveTab('dashboard');
     setEditingClip(null);
     setReframingClip(null);
     lastRequestRef.current = null;
-    setProcessingMedia({ type: 'server', payload: `/api/source/${id}` });
+    setProcessingMedia(/^https?:/.test(source || '')
+      ? { type: 'url', payload: source }
+      : { type: 'server', payload: `/api/source/${id}` });
     setJobId(id);
     setServerStatus('queued');
     setStatus('processing');
@@ -847,81 +856,63 @@ function App() {
           {activeTab === 'dashboard' && (status === 'processing' || status === 'complete' || status === 'error') && (
             <div ref={pageScrollRef} className={`h-full flex flex-col gap-3 md:gap-4 p-3 md:p-4 overflow-y-auto custom-scrollbar animate-fade ${status === 'processing' ? 'md:flex-row md:overflow-y-hidden' : ''}`}>
 
-              {/* Left Panel: Preview & Status */}
-              {/* Settled (done or failed): a slim status bar over full-width results. */}
-              <div className={`${status === 'processing' ? 'w-full md:w-[55%] lg:w-[60%] md:h-full flex flex-col md:shrink p-3.5 sm:p-6 md:overflow-y-auto' : `w-full flex flex-col ${processingMedia ? 'md:grid md:grid-cols-[minmax(0,1fr)_11rem] md:gap-x-5' : ''} p-3.5 sm:p-5`} shrink-0 card custom-scrollbar transition-all duration-200 ease-out ${status === 'error' ? 'order-2 md:order-none' : ''}`}>
-                <div className={`${status === 'processing' ? 'mb-4 sm:mb-6' : 'mb-3'} flex items-center justify-between gap-2`}>
-                  <h2 className="text-sm font-medium text-ink lowercase flex items-center gap-2 whitespace-nowrap">
-                    <Activity className={`text-brass ${status === 'processing' ? 'animate-pulse' : ''}`} size={18} />
-                    Live Analysis
-                  </h2>
-                  <StatusChip stage={jobInfo.stage} failed={jobInfo.failed} />
-                </div>
-
-                {/* Waiting in line: say where and for how long. */}
-                {status === 'processing' && queueInfo && (
-                  <div className="mb-4 rounded-card border border-brass/40 bg-brass/5 px-4 py-3 text-sm">
-                    <p className="text-ink">
-                      {queueInfo.ahead === 0
-                        ? 'You are next in line. Starting in a moment…'
-                        : <>You are <b>#{queueInfo.position}</b> in line · about <b>{Math.max(1, Math.round(queueInfo.eta_seconds / 60))} min</b></>}
-                    </p>
-                  </div>
-                )}
-
-                {/* Video Preview */}
-                {processingMedia && (
-                  <div className={status === 'processing' ? '' : `${showSource ? 'order-last mt-3' : 'hidden'} md:block md:order-none md:mt-0 md:col-start-2 md:row-start-1 md:row-span-3 [&>div]:!mb-0 [&>div]:!aspect-video`}>
-                  <ProcessingAnimation
-                    media={processingMedia}
-                    isComplete={status === 'complete'}
-                    syncedTime={syncedTime}
-                    isSyncedPlaying={isSyncedPlaying}
-                    syncTrigger={syncTrigger}
-                  />
-                  </div>
-                )}
-
+              {/* What the job is doing: state and source on top, the log below. A
+                  running job is as tall as the window and the log takes what is left. */}
+              <div className={`card custom-scrollbar shrink-0 w-full flex flex-col gap-4 p-3.5 sm:p-5 ${status === 'processing' ? 'md:w-[55%] lg:w-[60%] md:h-full md:shrink md:overflow-y-auto' : ''} ${status === 'error' ? 'order-2 md:order-none' : ''}`}>
                 <h1 className="sr-only">Your clips</h1>
-                <JobTimeline info={jobInfo} compact={status !== 'processing'} />
-
-                {status !== 'processing' && processingMedia && (
+                <div className="shrink-0 flex flex-col md:flex-row gap-4 md:gap-6">
+                  <div className="min-w-0 md:flex-1 space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-medium text-ink lowercase flex items-center gap-2 whitespace-nowrap">
+                        <Activity className={`text-brass ${status === 'processing' ? 'animate-pulse' : ''}`} size={18} aria-hidden="true" />
+                        Live Analysis
+                      </h2>
+                      <StatusChip stage={jobInfo.stage} failed={jobInfo.failed} label={jobInfo.label} />
+                    </div>
+                    {/* Waiting in line: say where and for how long. */}
+                    {status === 'processing' && queueInfo && (
+                      <p className="rounded-input border border-brass/40 bg-brass/5 px-4 py-3 text-sm text-ink">
+                        {queueInfo.ahead === 0
+                          ? 'You are next in line. Starting in a moment…'
+                          : <>You are <b>#{queueInfo.position}</b> in line · about <b>{Math.max(1, Math.round(queueInfo.eta_seconds / 60))} min</b></>}
+                      </p>
+                    )}
+                    <JobTimeline info={jobInfo} compact={status !== 'processing'} />
+                  </div>
+                  {processingMedia && (
+                    <ProcessingAnimation
+                      className={`${showSource ? '' : 'hidden'} md:block shrink-0 w-full md:w-44 lg:w-52`}
+                      media={processingMedia}
+                      isComplete={status !== 'processing'}
+                      syncedTime={syncedTime}
+                      isSyncedPlaying={isSyncedPlaying}
+                      syncTrigger={syncTrigger}
+                    />
+                  )}
+                </div>
+                {processingMedia && (
                   <button
                     type="button"
                     onClick={() => setShowSource((v) => !v)}
                     aria-expanded={showSource}
-                    className="md:hidden self-start mb-2 text-xs text-muted underline underline-offset-2"
+                    className="md:hidden self-start text-xs text-muted underline underline-offset-2"
                   >
                     {showSource ? 'Hide source' : 'View source'}
                   </button>
                 )}
-
-                {/* Raw logs: native <details>, collapsed, Enter/Space toggle. */}
-                <details className="group/logs rounded-card border border-rule bg-paper overflow-hidden">
-                  <summary className="px-3.5 sm:px-4 py-2.5 flex items-center justify-between gap-2 cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden bg-paper2">
-                    <span className="readout flex items-center gap-2 whitespace-nowrap"><Terminal size={12} /> Raw logs</span>
-                    <span className="flex items-center gap-2 text-muted">
-                      {logs.length > 0 && <span className="readout normal-case tabular">{logs.length}</span>}
-                      <ChevronDown size={16} className="transition-transform duration-200 group-open/logs:rotate-180" />
-                    </span>
-                  </summary>
-                  <div className="max-h-64 p-3.5 sm:p-4 overflow-y-auto font-mono text-[11px] sm:text-xs space-y-1.5 custom-scrollbar text-muted break-words border-t border-rule">
-                    {logs.map((log, i) => (
-                      <div key={i} className={`flex gap-2 ${log.toLowerCase().includes('error') ? 'text-danger' : 'text-muted'}`}>
-                        <span className="text-muted opacity-50 shrink-0 hidden sm:inline tabular-nums">
-                          {logTimes[i] ? new Date(logTimes[i] * 1000).toLocaleTimeString() : ''}
-                        </span>
-                        <span className="min-w-0 break-words">{log}</span>
-                      </div>
-                    ))}
-                  </div>
-                </details>
+                <JobLog
+                  key={status === 'processing' ? 'live' : 'settled'}
+                  logs={logs}
+                  times={logTimes}
+                  fill={status === 'processing'}
+                  defaultOpen={status === 'processing' && window.matchMedia('(min-width: 768px)').matches}
+                />
               </div>
 
               {/* Right Panel: Results Grid */}
               {/* The clips sit straight on the canvas, not in a card of cards. */}
               <div ref={resultsPanelRef} className={`${status === 'processing' ? 'w-full md:w-[45%] lg:w-[40%] md:h-full md:shrink' : 'w-full'} flex flex-col shrink-0 px-0.5 pt-2 sm:px-1 transition-all duration-200 ease-out ${status === 'error' ? 'order-1 md:order-none' : ''}`}>
-                <div className="mb-4 sm:mb-6 shrink-0 space-y-3">
+                <div className="mb-3 px-1 shrink-0 space-y-3">
                   <h2 className="font-display lowercase text-lg sm:text-xl tracking-tight text-ink flex flex-wrap items-center gap-2">
                     <span className="mr-auto">Generated Shorts</span>
                     {results?.clips?.length > 0 && (
@@ -982,17 +973,14 @@ function App() {
                     </div>
                   ) : (
                     status === 'processing' ? (
-                      <div className="grid gap-4 pb-10 grid-cols-1" aria-busy="true" aria-label="Waiting for clips">
-                        {/* Same shape as the ResultCard that replaces it: a capped 9:16 frame over the title. */}
-                        {[0, 1, 2].map((n) => (
-                          <div key={n} className="card overflow-hidden" style={{ opacity: 1 - n * 0.25 }}>
-                            <Skeleton className="aspect-[9/16] w-full max-w-[calc(52vh*0.5625)] sm:max-w-[calc(62vh*0.5625)] mx-auto !rounded-none" />
-                            <div className="p-4 space-y-2">
-                              <Skeleton className="h-4 w-3/4" />
-                              <Skeleton className="h-3 w-1/2" />
-                            </div>
-                          </div>
-                        ))}
+                      <div aria-busy="true" className="space-y-4">
+                        <p className="text-sm text-muted max-w-prose">Each clip appears here as soon as it is ready. You can leave this page: the work goes on.</p>
+                        {/* One 9:16 frame per clip that is coming, three while nobody knows. */}
+                        <div className="grid grid-cols-3 gap-3">
+                          {Array.from({ length: Math.min(jobInfo.clips?.total || 3, 9) }, (_, n) => (
+                            <Skeleton key={n} className="aspect-[9/16] w-full !rounded-input" />
+                          ))}
+                        </div>
                       </div>
                     ) : status === 'error' ? (
                       <div role="alert" className="h-full min-h-[200px] flex flex-col items-start justify-center gap-3 px-2">

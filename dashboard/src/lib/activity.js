@@ -15,24 +15,19 @@ const percent = (have, total) => (total > 0 ? Math.min(100, Math.floor((have * 1
 
 // "now" is the server's clock, so a wrong clock on this computer changes nothing.
 export function jobRow(job, status, now) {
-  const info = deriveStage({ status: job.status, logs: status?.logs || [], queue: status?.queue || null });
+  const info = deriveStage({ status: job.status, logs: status?.logs || [], queue: status?.queue || null, download: status?.download });
   let { detail, pct } = info;
-  const { stage, clips } = info;
-  let label; // the stage chip says this instead of the stage
-  const d = status?.download;
+  const { stage, clips, label } = info;
   if (stage === 'queued') {
     if (job.status === 'queued' && !status && job.position) detail = `#${job.position} in line`;
     const wait = status?.queue?.eta_seconds;
     if (wait > 0) detail += `, about ${Math.max(1, Math.round(wait / 60))} min`;
-  } else if (stage === 'transcribing' && pct == null && d && !d.done) {
-    label = 'Downloading';
-    pct = d.what === 'parts' ? percent(d.have, d.of) : percent(d.bytes, d.total);
-    detail = pct == null ? 'Downloading the video' : `Downloading the video ${pct}%`;
   } else if (stage === 'rendering' && clips?.total) {
     pct = percent(clips.ready, clips.total);
   }
   return {
     id: job.job_id,
+    source: job.source,
     name: job.source || `Job ${job.job_id.slice(0, 8)}`,
     origin: ORIGINS[job.origin] || ORIGINS.web,
     fromDrive: job.origin === 'drive',
