@@ -416,6 +416,8 @@ def _canonical_clip_file(output_dir, base_name, index):
                    + glob.glob(os.path.join(output_dir, f"recut_*_{clean}"))
                    + glob.glob(os.path.join(output_dir, f"hooked_*_{clean}"))
                    + glob.glob(os.path.join(output_dir, f"hook_{clean}"))
+                   # The music layer is made last, on top of any of them.
+                   + glob.glob(os.path.join(output_dir, f"music_*_{clean}"))
                    + glob.glob(os.path.join(output_dir, f"wm_*{clean}")))
     except Exception:
         derived = []
@@ -1551,6 +1553,8 @@ async def lifespan(app: FastAPI):
     asyncio.create_task(idle.watch(_busy))
     # Videos dropped in the import folder join the library.
     asyncio.create_task(_slot_import_folder(*_slot_dirs()[:2]))
+    from silentshorts.api import clip_music
+    asyncio.create_task(clip_music.import_folder())
     start_queue()
     yield
     # Cleanup (optional: cancel worker)
@@ -2516,6 +2520,8 @@ from silentshorts.api.routes import overlays as _overlays  # noqa: E402
 app.include_router(_overlays.router)
 from silentshorts.api.routes import slot_split as _slot_split  # noqa: E402
 app.include_router(_slot_split.router)
+from silentshorts.api.routes import music as _music  # noqa: E402
+app.include_router(_music.router)
 from silentshorts.api.routes import manual_framing as _manual_framing  # noqa: E402
 app.include_router(_manual_framing.router)
 from silentshorts.api.routes import clip_editor as _clip_editor  # noqa: E402

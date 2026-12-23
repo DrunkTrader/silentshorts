@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from typing import Any, Dict
 
 from silentshorts.api import app as core
+from silentshorts.api.clip_music import keeps_music
 
 router = APIRouter()
 
@@ -221,6 +222,7 @@ async def get_clip_scenes(job_id: str, clip_index: int, request: Request):
 
 
 @router.post("/api/clip/reframe")
+@keeps_music
 async def reframe_clip(req: ReframeRequest, request: Request):
     """Re-render a clip with hand-framed scenes, leaving its cut untouched.
 

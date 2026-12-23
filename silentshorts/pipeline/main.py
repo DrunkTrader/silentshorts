@@ -1207,7 +1207,8 @@ def _download_youtube_video(url, output_dir=".", on_audio=None, allow_paid=True,
         # on a 19-min cap took 8 min ranged against ~30 s whole (prod,
         # 25-sep-2026); a finished 6.7 h livestream is ~13 GB whole.
         ranged = False
-        if _range_cap and not audio_only and ranges is None:
+        # Sound alone is small: only a caller that asks for a cap gets one.
+        if _range_cap and (cap_minutes is not None or not audio_only) and ranges is None:
             _dur = info.get('duration')
             ranged = not _dur or float(_dur) > max(3 * _range_cap, _range_cap + 2700)
         # Once per download, and not on the per-GB proxy (that is paid bytes,
@@ -3248,6 +3249,7 @@ if __name__ == '__main__':
                     # Which stretches were stacked (SPLIT): captions go on the
                     # seam there, and /api/subtitle needs it again later.
                     from silentshorts.layouts import layout_ranges as _layouts
+                    from silentshorts.render import music as background_music
                     clip['layout_ranges'] = _layouts.read(clip_final_path)
                     # The hook was written from the transcript alone. When the
                     # render put this clip's meaning on the screen, rewrite hook
@@ -3277,6 +3279,11 @@ if __name__ == '__main__':
                                     deliver_path, transcript, start, end,
                                     split_ranges=split_ranges)
                         served = captioned or deliver_path
+                        # Last of all: the music lies on top of every other layer.
+                        with timing.step("music"):
+                            name, added = background_music.for_job(output_dir, os.path.basename(served))
+                        if added:
+                            served, clip['music'] = os.path.join(output_dir, name), added
                         print(f"   ✅ Clip {i+1} ready: {clip_final_path}")
                         # Hand the API the file to actually serve for this clip.
                         # Without it the status poller guesses the clean reframe
@@ -3327,9 +3334,9 @@ if __name__ == '__main__':
                 except Exception as e:
                     print(f"   ❌ Clip {i+1} failed again: {type(e).__name__}: {e}")
 
-            # Persist per-clip render results added by the workers (auto_hook)
+            # Persist per-clip render results added by the workers (auto_hook, music)
             # so the editor can see what is already burned into each clip.
-            if any('auto_hook' in c or 'hook_grounding' in c for c in shorts):
+            if any({'auto_hook', 'hook_grounding', 'music'} & c.keys() for c in shorts):
                 # Atomic: the dashboard is already reading this file for the
                 # clips announced above (CLIP_READY).
                 write_json_atomic(metadata_file, clips_data, indent=2)

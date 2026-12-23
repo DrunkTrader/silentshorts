@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from typing import Optional
 
 from silentshorts.api import app as core
+from silentshorts.api.clip_music import keeps_music
 
 router = APIRouter()
 
@@ -26,6 +27,7 @@ class EffectsGenerateRequest(BaseModel):
     input_filename: Optional[str] = None
 
 @router.post("/api/effects/generate")
+@keeps_music
 async def generate_effects_config(
     req: EffectsGenerateRequest,
     request: Request,
@@ -130,6 +132,7 @@ async def generate_effects_config(
 
 
 @router.post("/api/subtitle")
+@keeps_music
 async def add_subtitles(req: core.SubtitleRequest, request: Request):
     if req.preset:
         preset = core.CAPTION_PRESETS.get(req.preset.strip().lower())
@@ -332,6 +335,7 @@ class RemoveSubtitlesRequest(BaseModel):
 
 
 @router.post("/api/subtitle/remove")
+@keeps_music
 async def remove_subtitles(req: RemoveSubtitlesRequest, request: Request):
     """Point a clip back at its un-captioned original.
 
@@ -393,6 +397,7 @@ class HookRequest(BaseModel):
     remove: Optional[bool] = False  # strip the burned hook instead of adding one
 
 @router.post("/api/hook")
+@keeps_music
 async def add_hook(req: HookRequest, request: Request):
     if req.job_id not in core.jobs:
         raise HTTPException(status_code=404, detail="Job not found")

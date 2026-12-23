@@ -50,14 +50,16 @@ def get(video_dir, item_id):
 
 def add(video_dir, thumb_dir, tmp_path, ext, name, info):
     """Move a validated upload in and index it. ``info``: width, height,
-    duration, has_audio."""
+    duration, has_audio. ``thumb_dir`` None: no picture (the music library)."""
     os.makedirs(video_dir, exist_ok=True)
-    os.makedirs(thumb_dir, exist_ok=True)
     item_id = uuid.uuid4().hex
     file = f"{item_id}{ext}"
     os.replace(tmp_path, os.path.join(video_dir, file))
-    thumb = make_thumb(os.path.join(video_dir, file),
-                       os.path.join(thumb_dir, f"{item_id}.jpg"), info["duration"])
+    thumb = False
+    if thumb_dir:
+        os.makedirs(thumb_dir, exist_ok=True)
+        thumb = make_thumb(os.path.join(video_dir, file),
+                           os.path.join(thumb_dir, f"{item_id}.jpg"), info["duration"])
     index = _read(video_dir)
     index[item_id] = {"file": file, "name": name, "created": time.time(),
                       "thumb": f"{item_id}.jpg" if thumb else None, **info}
@@ -70,8 +72,8 @@ def delete(video_dir, thumb_dir, item_id):
     entry = index.pop(item_id, None)
     if not entry:
         return False
-    for path in (os.path.join(video_dir, entry["file"]),
-                 os.path.join(thumb_dir, f"{item_id}.jpg")):
+    for path in [os.path.join(video_dir, entry["file"])] + (
+            [os.path.join(thumb_dir, f"{item_id}.jpg")] if thumb_dir else []):
         try:
             os.remove(path)
         except OSError:

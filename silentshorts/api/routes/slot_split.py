@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from typing import Any, Dict, Optional
 
 from silentshorts.api import app as core
+from silentshorts.api.clip_music import keeps_music
 
 router = APIRouter()
 
@@ -37,8 +38,9 @@ def _slot_url_fetch(url, work_dir, allow_paid, route):
     return (pieces or [None])[0], title
 
 
-async def _slot_download_url(url, work_dir):
-    """(path, title) of a link fetched server-side for the library. Free routes
+async def fetch_link(url, fetch, work_dir):
+    """(path, title) of a link fetched server-side for a library, by ``fetch(url,
+    work_dir, allow_paid, route)`` in a thread. Free routes
     first; the per-GB proxy only for YouTube, and only when the
     free failure is one another IP can fix (static_failure_warrants_paid)."""
     if core.DISABLE_YOUTUBE_URL:
@@ -50,7 +52,7 @@ async def _slot_download_url(url, work_dir):
     route = {}
     try:
         try:
-            return await loop.run_in_executor(None, _slot_url_fetch, url, work_dir, False, route)
+            return await loop.run_in_executor(None, fetch, url, work_dir, False, route)
         except NotASingleVideo:
             raise
         except Exception as e:
@@ -59,13 +61,13 @@ async def _slot_download_url(url, work_dir):
                     and static_failure_warrants_paid(e)):
                 raise
             route.clear()
-            return await loop.run_in_executor(None, _slot_url_fetch, url, work_dir, True, route)
+            return await loop.run_in_executor(None, fetch, url, work_dir, True, route)
     except NotASingleVideo as e:
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
         raise
     except Exception as e:
-        print(f"Slot link download failed: {str(e)[:200]}")
+        print(f"Library link download failed: {str(e)[:200]}")
         raise HTTPException(status_code=400, detail="Could not download that link.")
 
 
@@ -86,7 +88,7 @@ async def slot_upload(request: Request, file: Optional[UploadFile] = File(None),
         work = os.path.join(video_dir, f".dl_{uuid.uuid4().hex}")
         os.makedirs(work)
         try:
-            path, title = await _slot_download_url(url, work)
+            path, title = await fetch_link(url, _slot_url_fetch, work)
             ext = os.path.splitext(path or "")[1].lower()
             if not path or not os.path.isfile(path) or ext not in core.slot_library.ALLOWED_EXTENSIONS:
                 raise HTTPException(status_code=400, detail="Could not download that link.")
@@ -148,6 +150,7 @@ class SlotSplitRequest(BaseModel):
 
 
 @router.post("/api/clip/split")
+@keeps_music
 async def split_clip(req: SlotSplitRequest, request: Request):
     """Re-render a clip as a top/bottom stack whose halves are the clip itself
     or an uploaded video. Separate from /api/clip/reframe (per-scene framing)

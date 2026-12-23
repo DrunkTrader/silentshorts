@@ -15,7 +15,9 @@ from pydantic import BaseModel, Field
 from typing import List, Optional
 
 from silentshorts.api import app as core
+from silentshorts.api.clip_music import keeps_music
 from silentshorts.api import live_preview
+from silentshorts.render import music
 
 router = APIRouter()
 
@@ -27,6 +29,7 @@ class EditRequest(BaseModel):
     input_filename: Optional[str] = None
 
 @router.post("/api/edit")
+@keeps_music
 async def edit_clip(
     req: EditRequest,
     request: Request,
@@ -293,7 +296,7 @@ async def get_clip_edl(job_id: str, clip_index: int, request: Request):
         "canonical_range": canonical_range,
         "duration": total,
         "current_file": current_file,
-        "has_captions": bool(re.match(r'^subtitled_\d+_', current_file)),
+        "has_captions": bool(re.match(r'^subtitled_\d+_', music.under(output_dir, current_file))),
         "words": words_out,
         "preview": live_preview.edl_block(
             clip, core._clip_card(os.path.join(output_dir, clean_name), clip),
@@ -354,6 +357,7 @@ class RerenderRequest(BaseModel):
 
 
 @router.post("/api/clip/rerender")
+@keeps_music
 async def rerender_clip(req: RerenderRequest, request: Request):
     """Re-render a clip from an edited EDL (the clip editor's save button).
 
