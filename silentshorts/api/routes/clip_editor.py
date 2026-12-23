@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from typing import List, Optional
 
 from silentshorts.api import app as core
+from silentshorts.api import live_preview
 
 router = APIRouter()
 
@@ -268,17 +269,21 @@ async def get_clip_edl(job_id: str, clip_index: int, request: Request):
             candidates.append(words[-1]['e'])
         source_duration = round(max(candidates), 3)
 
+    # "c": the word as the captions spell it, where that is not the spoken one.
+    spelled = core.recut.transcript_words(live_preview.caption_words(clip, transcript))
     words_out = [
-        {"w": w["w"], "s": round(w["s"], 3), "e": round(w["e"], 3)}
-        for w in words
+        {"w": w["w"], "s": round(w["s"], 3), "e": round(w["e"], 3),
+         **({"c": c["w"]} if c["w"] != w["w"] else {})}
+        for w, c in zip(words, spelled)
     ]
 
+    base_name = os.path.basename(json_files[0]).replace('_metadata.json', '')
     current_file = (clip.get('video_url') or '').split('/')[-1]
     if not current_file:
-        base_name = os.path.basename(json_files[0]).replace('_metadata.json', '')
         current_file = core._canonical_clip_file(output_dir, base_name, clip_index)
 
     total = core.recut.total_duration(segments)
+    clean_name = f"{base_name}_clip_{clip_index + 1}.mp4"
     return {
         "job_id": job_id,
         "clip_index": clip_index,
@@ -290,6 +295,9 @@ async def get_clip_edl(job_id: str, clip_index: int, request: Request):
         "current_file": current_file,
         "has_captions": bool(re.match(r'^subtitled_\d+_', current_file)),
         "words": words_out,
+        "preview": live_preview.edl_block(
+            clip, os.path.join(output_dir, clean_name),
+            f"/videos/{job_id}/{clean_name}", data.get('output_format') or 'auto'),
         "source": {
             "available": bool(source_path),
             "url": (core._source_url(job_id, *(core._segments_span(segments + [canonical_range])
@@ -298,6 +306,8 @@ async def get_clip_edl(job_id: str, clip_index: int, request: Request):
             "offset": source_offset,
             "duration": source_duration,
             "duration_estimated": duration_estimated,
+            "subtitle_band": data.get('source_subtitle_band'),
+            **(live_preview.frame_size(source_path) if source_path else {}),
         },
         "limits": {
             "max_segments": core.recut.MAX_SEGMENTS,
@@ -305,6 +315,25 @@ async def get_clip_edl(job_id: str, clip_index: int, request: Request):
             "max_total_seconds": core.recut.MAX_TOTAL_SECONDS,
         },
     }
+
+
+@router.get("/api/clip/{job_id}/{clip_index}/focus", dependencies=[Depends(core.valid_job_id)])
+async def get_clip_focus(job_id: str, clip_index: int, start: float, end: float):
+    """Where the subject stands in ``[start, end]`` of the source, for the live
+    preview of material no render has framed yet. An estimate from about one
+    frame a second: the render follows every frame."""
+    if job_id not in core.jobs:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if not 0 <= start < end or end - start > core.recut.MAX_TOTAL_SECONDS:
+        raise HTTPException(status_code=400, detail="start and end must span up to "
+                                                    f"{core.recut.MAX_TOTAL_SECONDS:.0f} seconds.")
+    path, offset = core._locate_source_for_range(job_id, start, end)
+    if not path:
+        raise HTTPException(status_code=409, detail="That part of the source is not on the server.")
+    async with core._scenes_locks.setdefault(job_id, asyncio.Lock()):
+        points = await asyncio.get_running_loop().run_in_executor(
+            None, live_preview.focus_points, path, start, end, offset)
+    return {"points": points}
 
 
 class RerenderSegment(BaseModel):

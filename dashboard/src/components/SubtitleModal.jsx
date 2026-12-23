@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { EFFECT_TO_ANIMATION, subtitleConfig as toSubtitleConfig } from '../lib/captionStyle';
 import RemotionPreview from './RemotionPreview';
 import Modal from './ui/Modal';
 import SegmentedControl from './ui/SegmentedControl';
@@ -44,10 +45,8 @@ const ANIMATION_OPTIONS = [
 ];
 
 // Preview animation -> the effect burned server-side, so what the modal
-// plays is what the clip gets. 'karaoke' in the preview is a box behind the
-// active word, which is the 'highlight' effect.
+// plays is what the clip gets.
 const ANIMATION_TO_EFFECT = { pop: 'pop', 'word-highlight': 'glow', karaoke: 'highlight', none: 'none' };
-const EFFECT_TO_ANIMATION = { pop: 'pop', glow: 'word-highlight', highlight: 'karaoke', box: 'karaoke', none: 'none' };
 
 // Font size in the units /api/subtitle takes. M is what every clip ships
 // with (subtitles.AUTO_CAPTION_STYLE font_size 44), so opening the modal and
@@ -65,10 +64,6 @@ const SIZE_OPTIONS = [
 const LINE_CHARS = { Anton: 16, 'Montserrat ExtraBold': 9, Impact: 16 };
 const lineBudget = (fontName, fontSize, oneWord) =>
     oneWord ? 1 : Math.max(6, Math.round((LINE_CHARS[fontName] || 14) * 44 / fontSize));
-
-// libass sizes text against PlayResY 288 (subtitles.generate_ass): one unit
-// there is ~3.85 CSS px in the 1080x1920 preview, measured on burned frames.
-const PREVIEW_PX_PER_UNIT = 3.85;
 
 const POSITION_OPTIONS = [
     { value: 'top', label: 'top' },
@@ -100,14 +95,6 @@ const CAPTION_PRESETS = [
     { id: 'boxed',   label: 'Boxed',      style: 'karaoke', effect: 'box',  highlightColor: '#7C3AED', baseOpacity: 0.85, uppercase: false, fontName: 'Verdana', borderWidth: 2 },
     { id: 'classic', label: 'Classic',    style: 'classic', effect: 'none', highlightColor: '#FFD700', baseOpacity: 1.0,  uppercase: false, fontName: 'Verdana', borderWidth: 2 },
 ];
-
-// Mirrors subtitles._luminance (Rec. 601).
-const luminance = (hex) => {
-    const m = /^#?([0-9a-fA-F]{6})$/.exec(hex || '');
-    if (!m) return 1;
-    const [r, g, b] = [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16));
-    return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-};
 
 const swatchClass = (selected) =>
     `w-6 h-6 rounded-full transition-all ${selected
@@ -220,31 +207,12 @@ export default function SubtitleModal({ isOpen, onClose, onGenerate, onApplyAll,
 
     if (!isOpen) return null;
 
-    // Build subtitle config for Remotion
-    const subtitleConfig = {
-        captions,
-        position,
-        maxChars,
-        maxDurationMs: maxDuration * 1000,
-        style: {
-            fontFamily: fontName,
-            fontSize: Math.round(fontSize * 0.85 * PREVIEW_PX_PER_UNIT),
-            fontColor,
-            highlightColor,
-            borderColor,
-            borderWidth: borderWidth * 1.5,
-            bgColor,
-            bgOpacity,
-            animation,
-            // Karaoke look reflected live in the playable preview.
-            baseOpacity: style === 'karaoke' ? baseOpacity : 1,
-            uppercase: style === 'karaoke' ? uppercase : false,
-            reveal: style === 'karaoke' && reveal,
-            shadow: style === 'karaoke' ? shadow : 0,
-            // Text on the active-word box: black on a light box, as burned.
-            highlightTextColor: luminance(highlightColor) > 0.6 ? '#000000' : fontColor,
-        },
-    };
+    const subtitleConfig = toSubtitleConfig({
+        style, position, effect, reveal, shadow, uppercase,
+        font_name: fontName, font_size: fontSize, font_color: fontColor, highlight_color: highlightColor,
+        border_color: borderColor, border_width: borderWidth, bg_color: bgColor, bg_opacity: bgOpacity,
+        base_opacity: baseOpacity, max_chars: maxChars, max_duration: maxDuration,
+    }, captions);
 
     // Fallback: static CSS preview (same as original)
     const bw = Math.max(borderWidth, 0);

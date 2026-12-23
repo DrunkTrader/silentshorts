@@ -9,7 +9,7 @@ import {
 } from "remotion";
 import type { SubtitleConfig } from "../lib/types";
 import { groupCaptionsIntoBlocks, getActiveWordIndex } from "../lib/captions";
-import { getFontStack, antonFontFace, montserratFontFace } from "../lib/fonts";
+import { getFontStack, antonFontFace, archivoBlackFontFace, montserratFontFace } from "../lib/fonts";
 
 interface SubtitlesProps {
   config: SubtitleConfig;
@@ -31,12 +31,13 @@ export const Subtitles: React.FC<SubtitlesProps> = ({ config }) => {
   const blocks = groupCaptionsIntoBlocks(
     config.captions,
     config.maxChars ?? 20,
-    config.maxDurationMs ?? 2000
+    config.maxDurationMs ?? 2000,
+    config.maxWords
   );
 
   return (
     <AbsoluteFill>
-      <style>{antonFontFace + montserratFontFace}</style>
+      <style>{antonFontFace + montserratFontFace + archivoBlackFontFace}</style>
       {blocks.map((block, i) => {
         const startFrame = Math.round((block.startMs / 1000) * fps);
         const durationFrames = Math.max(
@@ -82,7 +83,12 @@ const SubtitleBlock: React.FC<SubtitleBlockProps> = ({
   const currentTimeMs = blockStartMs + (frame / fps) * 1000;
   const activeIndex = getActiveWordIndex(block.words, currentTimeMs);
 
-  const positionStyle = POSITION_MAP[position] ?? POSITION_MAP.bottom;
+  const seam = config.seams?.find((s) => blockStartMs >= s.startMs && blockStartMs < s.endMs);
+  const positionStyle: React.CSSProperties = seam
+    ? { top: `${seam.at * 100}%`, transform: "translateY(-50%)" }
+    : config.bottom != null
+      ? { bottom: `${config.bottom * 100}%`, top: "auto" }
+      : POSITION_MAP[position] ?? POSITION_MAP.bottom;
   const fontStack = getFontStack(style.fontFamily);
 
   // Background box style
@@ -120,7 +126,9 @@ const SubtitleBlock: React.FC<SubtitleBlockProps> = ({
           fontFamily: fontStack,
           fontSize: style.fontSize,
           fontWeight: 700,
-          maxWidth: "85%",
+          // Anton and Archivo Black have one weight; a faked bold is wider than the burn.
+          fontSynthesis: "none",
+          maxWidth: `${(config.maxWidth ?? 0.948) * 100}%`,
           ...bgStyle,
         }}
       >
