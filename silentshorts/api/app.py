@@ -2455,3 +2455,23 @@ from silentshorts.api.routes import system as _system  # noqa: E402
 app.include_router(_system.router)
 from silentshorts.api.routes import jobs as _jobs  # noqa: E402
 app.include_router(_jobs.router)
+
+
+def mount_dashboard(app, dist):
+    """Serve the built dashboard (``npm run build``) at /, so one process is the
+    whole app. Without a build the API runs alone and Vite serves the page."""
+    if not os.path.isfile(os.path.join(dist, "index.html")):
+        return
+
+    class Dashboard(StaticFiles):
+        def file_response(self, full_path, *args, **kwargs):
+            response = super().file_response(full_path, *args, **kwargs)
+            if str(full_path).endswith(".html"):  # assets are content-hashed, the page is not
+                response.headers["Cache-Control"] = "no-cache"
+            return response
+
+    app.mount("/", Dashboard(directory=dist, html=True), name="dashboard")
+
+
+# Last: a mount at / would answer before any route added after it.
+mount_dashboard(app, os.path.join(PROJECT_ROOT, "dashboard", "dist"))
