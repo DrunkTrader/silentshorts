@@ -1719,7 +1719,10 @@ def enqueue_output(out, job_id):
                 if decoded_line.startswith("DOWNLOAD="):
                     if job_id in jobs:
                         with suppress(ValueError):
-                            jobs[job_id]['download'] = {**json.loads(decoded_line[9:]), "at": time.time()}
+                            new, old = json.loads(decoded_line[9:]), jobs[job_id].get('download') or {}
+                            before = old.get('before') if old.get('what') == new.get('what') else old
+                            jobs[job_id]['download'] = {**new, "at": time.time(),
+                                                        **({"before": before} if before else {})}
                     continue
                 if decoded_line.startswith(("PROXY_BYTES=", "PROXY_ROUTE=")):
                     continue  # internal markers of the downloader
