@@ -1,9 +1,8 @@
-"""Telegram intake bot (self-host): send a link or a video, get clips back.
+"""Telegram intake bot: send a link or a video, get clips back.
 
 Long polling over httpx, no bot framework. It talks to SilentShorts only through
 the loopback HTTP API, so every API guard (SSRF check, acknowledgement, rate
-limits, signed media URLs, owner checks) stays in force. Separate from the
-admin-alert bot in cloud/alerts.py: its own token, never shared.
+limits) stays in force.
 See docs/telegram-bot.md.
 """
 import asyncio
@@ -38,7 +37,6 @@ TG = "https://api.telegram.org"
 FILE_LIMIT = 20 * 1024 * 1024    # Bot API: getFile downloads
 SEND_LIMIT = 50 * 1024 * 1024    # Bot API: uploads
 UPLOAD_LIMIT = 100 * 1024 * 1024  # the YouTube receiver refuses more
-PLATFORMS = ("tiktok", "instagram", "youtube")
 # State file sections besides offset/jobs (docs/telegram-bot.md has the shape).
 STATE_KEYS = ("panels", "presets", "default_preset", "awaiting", "job_settings", "clips", "queue")
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.I)
@@ -61,8 +59,6 @@ HELP = (
     "/presets - list saved presets\n"
     "/preset_delete <name> - delete a preset\n"
     "/preset_default <name> - the preset new panels start from\n"
-    "/schedule <job> <clip#> <platforms> <YYYY-MM-DD HH:MM> - schedule a clip "
-    "(platforms: tiktok,instagram,youtube; job is the short id from Queued)\n"
     "/jobs - queued and running jobs, each with a 🛑 cancel button\n"
     "/clips [job] - resend all of a finished job's clips with their buttons (latest job if omitted); "
     "a finished job sends its best clips first, the rest behind ⏬ Show more\n"
@@ -71,11 +67,10 @@ HELP = (
     "a job or clip message with the range or the quotes. 5 s to 3 min, free\n"
     "🗓 Schedule upload (under each clip) - send it to YouTube later; times are in "
     "TELEGRAM_TIMEZONE\n"
-    "/scheduled - list scheduled YouTube uploads (each with ❌ cancel) and Upload-Post posts\n"
+    "/scheduled - list scheduled YouTube uploads (each with ❌ cancel)\n"
     "/queue - the publish queue shared with the dashboard (Drive and Telegram clips): set a time, "
     "visibility, approve, skip, upload now, retry, and Schedule all pending\n"
     "/visibility [private|unlisted|public] - show or set the default visibility of queued videos\n"
-    "/cancel <id> - cancel a scheduled post (to cancel a job, use /jobs or its 🛑 button)\n"
     "/help - this text"
 )
 NO_UPLOAD = ("\n\nUpload to YouTube is off: N8N_UPLOAD_WEBHOOK_URL is not set on the server, "
@@ -622,12 +617,6 @@ def _rows(buttons, per):
     return [buttons[i:i + per] for i in range(0, len(buttons), per)]
 
 
-def enabled(env, billing: bool) -> bool:
-    """Self-host only, with a token and a non-empty allowlist (fail closed)."""
-    return (not billing and bool(env.get("TELEGRAM_INTAKE_TOKEN"))
-            and bool(_parse_ids(env.get("TELEGRAM_ALLOWED_CHAT_IDS", ""))))
-
-
 def _parse_ids(raw: str) -> set:
     out = set()
     for p in (raw or "").split(","):
@@ -692,14 +681,14 @@ def check_when(when, now) -> Optional[str]:
 
 class IntakeBot:
     def __init__(self, api_base, token, allowed_chat_ids, client_factory, state_path,
-                 tz="UTC", upload_key="", profile="", send_files=True, public_url="",
+                 tz="UTC", send_files=True, public_url="",
                  n8n_url="", n8n_secret="", top_clips=3):
         self.api = api_base.rstrip("/")
         self.token = token
         self.allowed = set(allowed_chat_ids)
         self.client_factory = client_factory
         self.state_path = state_path
-        self.tz, self.upload_key, self.profile = tz, upload_key, profile
+        self.tz = tz
         self.send_files, self.public_url = send_files, public_url.rstrip("/")
         self.n8n_url, self.n8n_secret = n8n_url, n8n_secret
         self.top_clips = max(1, int(top_clips))   # sent on completion; the rest behind Show more
@@ -869,8 +858,7 @@ class IntakeBot:
                 return await self._cut(c, chat_id, cmd[1] if cmd else text, job)
         if cmd:
             name, rest = cmd
-            fn = {"/schedule": self._schedule, "/cut": self._cut, "/scheduled": self._scheduled,
-                  "/cancel": self._cancel, "/presets": self._presets,
+            fn = {"/cut": self._cut, "/scheduled": self._scheduled, "/presets": self._presets,
                   "/preset_delete": self._preset_delete,
                   "/preset_default": self._preset_default,
                   "/library": self._library, "/jobs": self._jobs,
@@ -2400,52 +2388,8 @@ class IntakeBot:
         return "SilentShorts is not reachable." if status == 0 else self._detail(body)[:150]
 
     # --- scheduling -----------------------------------------------------
-    def _need_profile(self):
-        return None if (self.upload_key and self.profile) else (
-            "Scheduling needs UPLOAD_POST_API_KEY and TELEGRAM_UPLOAD_POST_PROFILE on the server.")
-
-    async def _schedule(self, c, chat_id, rest):
-        usage = "Usage: /schedule <job> <clip#> <platforms> <YYYY-MM-DD HH:MM>"
-        if (err := self._need_profile()):
-            return await self._say(c, chat_id, err)
-        parts = rest.split(None, 3)
-        if len(parts) != 4:
-            return await self._say(c, chat_id, usage)
-        short, num, plats, when = parts
-        job = self._resolve(chat_id, short)
-        platforms = [p.strip().lower() for p in plats.split(",") if p.strip()]
-        if not job:
-            return await self._say(c, chat_id, "I do not know that job. Use the short id from the Queued message.")
-        if not num.isdigit() or int(num) < 1:
-            return await self._say(c, chat_id, "Clip number starts at 1.")
-        if not platforms or any(p not in PLATFORMS for p in platforms):
-            return await self._say(c, chat_id, "Platforms must be from: tiktok, instagram, youtube.")
-        try:
-            dt, used = parse_when(when, self.tz)
-        except ValueError:
-            return await self._say(c, chat_id, usage)
-        if dt <= self.now():
-            return await self._say(c, chat_id, "That time is in the past.")
-        status, body = await self._api(
-            c, "POST", "/api/social/post",
-            headers={"X-Upload-Post-Key": self.upload_key},
-            json={"job_id": job, "clip_index": int(num) - 1, "platforms": platforms,
-                  "user_id": self.profile, "scheduled_date": dt.isoformat(), "timezone": used})
-        if status == 200:
-            note = "" if used == self.tz else f" (zone {self.tz} unknown here, used UTC)"
-            return await self._say(c, chat_id, f"Scheduled clip {num} for {when} {used}{note}.")
-        await self._say(c, chat_id, f"Could not schedule: {self._detail(body)}")
-
-    async def _rows(self, c):
-        status, body = await self._api(c, "GET", "/api/social/scheduled",
-                                       headers={"X-Upload-Post-Key": self.upload_key},
-                                       params={"user": self.profile})
-        return status, body, sorted((body.get("scheduled_posts") or []) if status == 200 else [],
-                                    key=lambda r: r.get("scheduled_date") or "")
-
     async def _scheduled_view(self, c, chat_id):
-        """(text, markup): this chat's scheduled YouTube uploads, then the
-        Upload-Post posts when Upload-Post is configured."""
+        """(text, markup): this chat's scheduled YouTube uploads."""
         mine = sorted(((k, r) for k, r in self.data["clips"].items()
                        if r.get("state") == "scheduled" and r.get("chat") in (None, chat_id)),
                       key=lambda kr: kr[1].get("at") or "")
@@ -2454,35 +2398,11 @@ class IntakeBot:
             parts.append("YouTube uploads (tap ❌ to cancel):\n" + "\n".join(
                 f"{n + 1}. {r['title']} - {self._local(r['at'])}" for n, (_, r) in enumerate(mine)))
             markup = [[_btn(f"❌ {n + 1}. {r['title'][:30]}", f"qx:{k}")] for n, (k, r) in enumerate(mine)]
-        if self._need_profile() is None:
-            status, body, rows = await self._rows(c)
-            if status != 200:
-                parts.append(f"Upload-Post: could not list: {self._detail(body)}")
-            elif rows:
-                parts.append("Upload-Post (id, platform, time):\n" + "\n".join(
-                    f"{str(r.get('job_id', ''))[-8:]}  {r.get('platform') or ','.join(r.get('platforms') or [])}  "
-                    f"{r.get('scheduled_date', '')}" for r in rows))
         return "\n\n".join(parts) or "Nothing scheduled.", markup or None
 
     async def _scheduled(self, c, chat_id, rest):
         text, markup = await self._scheduled_view(c, chat_id)
         await self._say(c, chat_id, text, markup)
-
-    async def _cancel(self, c, chat_id, rest):
-        if (err := self._need_profile()):
-            return await self._say(c, chat_id, err)
-        if not rest:
-            return await self._say(c, chat_id, "Usage: /cancel <id> (see /scheduled)")
-        status, body, rows = await self._rows(c)
-        match = [r for r in rows if str(r.get("job_id", "")).endswith(rest.strip())]
-        if len(match) != 1:
-            return await self._say(c, chat_id, "No scheduled post with that id." if not match
-                                   else "That id is ambiguous, send more of it.")
-        status, body = await self._api(c, "DELETE", f"/api/social/scheduled/{match[0]['job_id']}",
-                                       headers={"X-Upload-Post-Key": self.upload_key},
-                                       params={"user": self.profile})
-        await self._say(c, chat_id, "Cancelled." if status == 200
-                        else f"Could not cancel: {self._detail(body)}")
 
     # --- publish queue panel ---------------------------------------------
     # Every read and write goes through publish_queue, as the dashboard's does, so
@@ -2680,8 +2600,6 @@ async def run_from_env(is_active: Callable[[], bool] = lambda: True, env=None):
         lambda: httpx.AsyncClient(timeout=httpx.Timeout(120.0)),
         env.get("TELEGRAM_STATE_PATH") or os.path.join("output", ".telegram_state.json"),
         tz=env.get("TELEGRAM_TIMEZONE") or "UTC",
-        upload_key=env.get("UPLOAD_POST_API_KEY", ""),
-        profile=env.get("TELEGRAM_UPLOAD_POST_PROFILE", ""),
         send_files=env.get("TELEGRAM_SEND_FILES", "1") != "0",
         public_url=env.get("PUBLIC_API_URL", ""),
         n8n_url=env.get("N8N_UPLOAD_WEBHOOK_URL", ""),
@@ -2698,11 +2616,11 @@ async def run_from_env(is_active: Callable[[], bool] = lambda: True, env=None):
     await bot.run(asyncio.Event(), is_active)
 
 
-def queue_only(env, billing: bool) -> bool:
-    """True when the publish queue should run without Telegram: self-host, no
-    bot to own it, and an upload webhook for the scheduler to send clips to."""
+def queue_only(env) -> bool:
+    """True when the publish queue should run without Telegram: no bot to own it,
+    and an upload webhook for the scheduler to send clips to."""
     bot = env.get("TELEGRAM_INTAKE_TOKEN") and features.enabled("telegram")
-    return (not billing and not bot and features.enabled("youtube_upload")
+    return (not bot and features.enabled("youtube_upload")
             and bool(env.get("N8N_UPLOAD_WEBHOOK_URL")) and bool(env.get("N8N_WEBHOOK_SECRET")))
 
 

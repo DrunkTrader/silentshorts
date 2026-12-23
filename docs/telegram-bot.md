@@ -1,4 +1,4 @@
-# Telegram intake bot (self-host)
+# Telegram intake bot
 
 Send a video link (or a small video file) to your own Telegram bot and get the
 finished clips back in the same chat. It is a long-polling client of the local
@@ -17,14 +17,10 @@ TELEGRAM_INTAKE_TOKEN=<token from BotFather>
 TELEGRAM_ALLOWED_CHAT_IDS=<your chat id, comma-separated for several>
 ```
 
-The bot starts with the API and stops with it (and while it drains for a
-deploy). It is off unless the token is set AND the allowlist is not empty.
+The bot starts with the API and stops with it. It is off unless the token is set AND the allowlist is not empty.
 Messages and button presses get no reply at all unless both the chat id and the
 sender's user id are in the allowlist (in a private chat they are the same id;
 in a group, list the members' user ids too).
-
-This is separate from the admin-alert bot (`TELEGRAM_BOT_TOKEN`,
-`TELEGRAM_CHAT_ID`) used by the Cloud edition: use a different bot and token.
 
 ## Use
 
@@ -43,17 +39,8 @@ This is separate from the admin-alert bot (`TELEGRAM_BOT_TOKEN`,
   a path), each with a 🛑
   button and the same confirmation; the list is redrawn after a cancel. It
   lists every active job of this server, dashboard ones included.
-- `/schedule <job> <clip#> <platforms> <YYYY-MM-DD HH:MM>`: schedule a clip
-  through Upload-Post. Needs `UPLOAD_POST_API_KEY` and
-  `TELEGRAM_UPLOAD_POST_PROFILE`. `<job>` is the short id from "Queued".
-  Platforms: `tiktok,instagram,youtube`. Times use `TELEGRAM_TIMEZONE`
-  (default UTC; on Windows install `tzdata`, which requirements.txt does).
 - `/scheduled` lists this chat's scheduled YouTube uploads (title and local
-  time, each with a ❌ cancel button; the list is redrawn after a cancel), then
-  the pending Upload-Post posts when Upload-Post is configured. Without
-  Upload-Post it still lists the YouTube uploads. `/cancel <id>` cancels an
-  Upload-Post post (not a job: jobs are cancelled with `/jobs` or the 🛑
-  button).
+  time, each with a ❌ cancel button; the list is redrawn after a cancel).
 - `/queue` lists the publish queue, the same one the dashboard's Publish queue
   tab shows: clips from Telegram jobs and clips the Drive watcher queued (see
   [drive-pipeline.md](drive-pipeline.md)). Waiting, scheduled and failed clips
@@ -351,15 +338,14 @@ path when there is no media secret.
 
 Video files (`.mp4 .mov .webm .mkv`) put directly in `SLOT_LIBRARY_IMPORT_DIR`
 (default `split_library/` at the repo root, git-ignored) are imported into the
-self-host library when the API starts and on `POST /api/slot-uploads/import`
+library when the API starts and on `POST /api/slot-uploads/import`
 (which `/library` calls). The library name is the file stem. Each file gets the
 same checks as an upload; a valid one is moved out of the folder, an invalid
 one stays there and is reported by name. Subdirectories and symlinks are never
-read. Not available in the Cloud edition (404).
+read.
 
 ## Limits
 
-- Self-host only: the bot is not started when `BILLING_ENABLED` is on.
 - There is no "process this later" command: jobs start when queued. Schedule the
   posting of a finished clip instead.
 - `TELEGRAM_API_BASE` overrides the API address (default

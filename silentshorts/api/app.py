@@ -1486,12 +1486,15 @@ async def lifespan(app: FastAPI):
     cleanup_task = asyncio.create_task(cleanup_jobs())
     # Videos dropped in the import folder join the library.
     asyncio.create_task(_slot_import_folder(*_slot_dirs()[:2]))
+    # The intake bot owns the publish queue; without a bot the queue and its upload
+    # scheduler run alone when an upload webhook (n8n) is configured.
     bot_task = None
-    if os.environ.get("TELEGRAM_INTAKE_TOKEN") and features.enabled("telegram"):
-        # Intake bot: polls Telegram, talks to this API over loopback.
+    if os.environ.get("TELEGRAM_INTAKE_TOKEN") or os.environ.get("N8N_UPLOAD_WEBHOOK_URL"):
         from silentshorts.integrations import telegram_bot
-        bot_task = asyncio.create_task(
-            telegram_bot.run_from_env(is_active=lambda: not _stopping))
+        if os.environ.get("TELEGRAM_INTAKE_TOKEN") and features.enabled("telegram"):
+            bot_task = asyncio.create_task(telegram_bot.run_from_env(is_active=lambda: not _stopping))
+        elif telegram_bot.queue_only(os.environ):
+            bot_task = asyncio.create_task(telegram_bot.run_queue_only(lambda: not _stopping))
     yield
     # Cleanup (optional: cancel worker)
     if bot_task:

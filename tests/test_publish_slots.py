@@ -8,7 +8,7 @@ import pytest
 
 from silentshorts.integrations import publish_queue as pq
 from silentshorts.integrations import telegram_bot as tb
-from tests.test_publish_queue import CLIP, JOB, NOW0, UUID, Rig, api, drive, key, rig, run  # noqa: F401
+from test_publish_queue import CLIP, JOB, NOW0, UUID, Rig, api, drive, key, rig, run  # noqa: F401
 
 UTC = timezone.utc
 TIMES = (time(9), time(14), time(19))
@@ -133,15 +133,14 @@ HOOKED = {"N8N_UPLOAD_WEBHOOK_URL": "http://127.0.0.1:9/hook", "N8N_WEBHOOK_SECR
 def test_queue_only_needs_a_webhook_with_its_secret_and_no_bot(monkeypatch):
     for name in ("FEATURE_TELEGRAM", "FEATURE_YOUTUBE_UPLOAD", "DISABLED_FEATURES"):
         monkeypatch.delenv(name, raising=False)
-    assert tb.queue_only(HOOKED, False)
-    assert not tb.queue_only(HOOKED, True)
-    assert not tb.queue_only({**HOOKED, "TELEGRAM_INTAKE_TOKEN": "t"}, False)
-    assert not tb.queue_only({**HOOKED, "N8N_WEBHOOK_SECRET": ""}, False)
-    assert not tb.queue_only({}, False)
+    assert tb.queue_only(HOOKED)
+    assert not tb.queue_only({**HOOKED, "TELEGRAM_INTAKE_TOKEN": "t"})
+    assert not tb.queue_only({**HOOKED, "N8N_WEBHOOK_SECRET": ""})
+    assert not tb.queue_only({})
     monkeypatch.setenv("FEATURE_TELEGRAM", "0")
-    assert tb.queue_only({**HOOKED, "TELEGRAM_INTAKE_TOKEN": "t"}, False)
+    assert tb.queue_only({**HOOKED, "TELEGRAM_INTAKE_TOKEN": "t"})
     monkeypatch.setenv("FEATURE_YOUTUBE_UPLOAD", "0")
-    assert not tb.queue_only(HOOKED, False)
+    assert not tb.queue_only(HOOKED)
 
 
 def test_run_queue_only_uploads_due_clips_and_never_calls_telegram(tmp_path, monkeypatch):
@@ -173,10 +172,11 @@ def test_run_queue_only_uploads_due_clips_and_never_calls_telegram(tmp_path, mon
 
 
 @pytest.mark.parametrize("token, starts", [("", True), ("t", False)])
-def test_the_api_starts_the_queue_alone_only_without_a_bot(monkeypatch, token, starts):
+def test_the_api_starts_the_queue_alone_only_without_a_bot(monkeypatch, tmp_path, token, starts):
     app_module = pytest.importorskip("silentshorts.api.app")
-    from silentshorts.api.routes import publish_queue as route
-    monkeypatch.setattr(app_module, "BILLING_ENABLED", False)
+    monkeypatch.setattr(app_module, "OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(app_module, "_stopping", False)
+    monkeypatch.setattr(app_module, "_flag_stop_signals", lambda: None)
     for name, value in {**HOOKED, "TELEGRAM_INTAKE_TOKEN": token, "FEATURE_TELEGRAM": "",
                         "FEATURE_YOUTUBE_UPLOAD": ""}.items():
         monkeypatch.setenv(name, value)
@@ -184,14 +184,14 @@ def test_the_api_starts_the_queue_alone_only_without_a_bot(monkeypatch, token, s
 
     async def rec(is_active):
         calls.append(is_active())
-    monkeypatch.setattr(tb, "run_queue_only", rec)
 
-    from fastapi import FastAPI
-    app = FastAPI()
-    app.include_router(route.router)   # the lifespan must survive include_router
+    async def bot(is_active=None):
+        pass
+    monkeypatch.setattr(tb, "run_queue_only", rec)
+    monkeypatch.setattr(tb, "run_from_env", bot)
 
     async def go():
-        async with app.router.lifespan_context(app):
+        async with app_module.lifespan(app_module.app):
             await asyncio.sleep(0)
     asyncio.run(go())
     assert calls == ([True] if starts else [])

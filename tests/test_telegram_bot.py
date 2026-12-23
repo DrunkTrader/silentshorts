@@ -70,13 +70,11 @@ def ok(result):
     return httpx.Response(200, json={"ok": True, "result": result})
 
 
-def test_disabled_without_token_or_allowlist():
-    base = {"TELEGRAM_INTAKE_TOKEN": "t", "TELEGRAM_ALLOWED_CHAT_IDS": "1"}
-    assert tb.enabled(base, False)
-    assert not tb.enabled({**base, "TELEGRAM_INTAKE_TOKEN": ""}, False)
-    assert not tb.enabled({**base, "TELEGRAM_ALLOWED_CHAT_IDS": " , "}, False)
-    assert not tb.enabled({"TELEGRAM_INTAKE_TOKEN": "t"}, False)
-    assert not tb.enabled(base, True)
+def test_a_token_without_an_allowlist_never_starts_the_bot(monkeypatch):
+    started = []
+    monkeypatch.setattr(tb.IntakeBot, "run", lambda *a, **k: started.append(1))
+    run(tb.run_from_env(env={"TELEGRAM_INTAKE_TOKEN": "t", "TELEGRAM_ALLOWED_CHAT_IDS": " , "}))
+    assert started == []
 
 
 def test_unlisted_chat_gets_no_reply_and_no_api_call(rig):
@@ -352,7 +350,7 @@ def test_media_links_use_signed_download_url_when_secret_configured(tmp_path):
 
 
 def sched_rig(tmp_path, **kw):
-    r = Rig(tmp_path, tz="Europe/Paris", upload_key="K", profile="prof", **kw)
+    r = Rig(tmp_path, tz="Europe/Paris", **kw)
     r.bot.jobs[str(CHAT)] = ["abcdef12-long"]
     return r
 
@@ -361,62 +359,9 @@ def future():
     return (datetime.now(timezone.utc) + timedelta(days=2)).strftime("%Y-%m-%d %H:%M")
 
 
-def test_schedule_posts_iso_with_timezone_and_profile(tmp_path):
-    r = sched_rig(tmp_path)
-    r.routes["POST /api/social/post"] = httpx.Response(200, json={"success": True})
-    run(r.bot.handle_update(msg(f"/schedule abcdef12 2 tiktok,youtube {future()}")))
-    req = r.named("POST /api/social/post")[0]
-    body = json.loads(req.content)
-    assert req.headers["X-Upload-Post-Key"] == "K"
-    assert body["job_id"] == "abcdef12-long" and body["clip_index"] == 1
-    assert body["platforms"] == ["tiktok", "youtube"] and body["user_id"] == "prof"
-    assert body["timezone"] == "Europe/Paris"
-    assert datetime.fromisoformat(body["scheduled_date"]).utcoffset() in (timedelta(hours=1), timedelta(hours=2))
-    assert "Scheduled" in r.texts()[0]
-
-
-def test_schedule_rejects_past_and_bad_platform(tmp_path):
-    r = sched_rig(tmp_path)
-    run(r.bot.handle_update(msg("/schedule abcdef12 1 tiktok 2001-01-01 10:00")))
-    run(r.bot.handle_update(msg(f"/schedule abcdef12 1 myspace {future()}")))
-    run(r.bot.handle_update(msg(f"/schedule nope 1 tiktok {future()}")))
-    assert r.named("POST /api/social/post") == []
-    assert "past" in r.texts()[0] and "Platforms" in r.texts()[1] and "know" in r.texts()[2]
-
-
 def test_unknown_timezone_falls_back_to_utc():
     dt, used = tb.parse_when("2030-01-01 10:00", "Not/AZone")
     assert used == "UTC" and dt.utcoffset() == timedelta(0)
-
-
-def test_scheduled_lists_sorted(tmp_path):
-    r = sched_rig(tmp_path)
-    r.routes["GET /api/social/scheduled"] = httpx.Response(200, json={"scheduled_posts": [
-        {"job_id": "zzzz2222", "platform": "youtube", "scheduled_date": "2030-02-01T10:00:00"},
-        {"job_id": "aaaa1111", "platform": "tiktok", "scheduled_date": "2030-01-01T10:00:00"}]})
-    run(r.bot.handle_update(msg("/scheduled")))
-    out = r.texts()[0]
-    assert out.index("aaaa1111") < out.index("zzzz2222")
-    assert r.named("GET /api/social/scheduled")[0].url.params["user"] == "prof"
-
-
-def test_cancel_calls_delete_with_user_param(tmp_path):
-    r = sched_rig(tmp_path)
-    r.routes["GET /api/social/scheduled"] = httpx.Response(200, json={"scheduled_posts": [
-        {"job_id": "xxxxaaaa1111", "platform": "tiktok", "scheduled_date": "2030-01-01"}]})
-    r.routes["DELETE /api/social/scheduled/xxxxaaaa1111"] = httpx.Response(200, json={"success": True})
-    run(r.bot.handle_update(msg("/cancel aaaa1111")))
-    d = r.named("DELETE /api/social/scheduled/xxxxaaaa1111")[0]
-    assert d.url.params["user"] == "prof"
-    assert r.texts()[0] == "Cancelled."
-
-
-def test_cancel_unknown_id_is_reported(tmp_path):
-    r = sched_rig(tmp_path)
-    r.routes["GET /api/social/scheduled"] = httpx.Response(200, json={"scheduled_posts": []})
-    run(r.bot.handle_update(msg("/cancel nothing")))
-    assert "No scheduled post" in r.texts()[0]
-    assert not [c for c in r.calls if c.method == "DELETE"]
 
 
 def _poll_rig(tmp_path, responses):
@@ -1074,9 +1019,9 @@ def test_jobs_lists_active_with_cancel_and_refreshes_after(rig):
     assert rig.texts()[-1] == "No jobs queued or running."
 
 
-def test_help_names_both_cancels(rig):
+def test_help_names_the_job_list_and_no_removed_command(rig):
     run(rig.bot.handle_update(msg("/help")))
-    assert "/jobs" in rig.texts()[-1] and "/cancel <id> - cancel a scheduled post" in rig.texts()[-1]
+    assert "/jobs" in rig.texts()[-1] and "/schedule " not in rig.texts()[-1] and "/cancel" not in rig.texts()[-1]
 
 
 def test_cancel_callbacks_and_jobs_from_unlisted_sender_are_silent(rig):
@@ -1311,31 +1256,27 @@ def test_failed_scheduled_upload_offers_buttons_again(tmp_path):
     assert rec_of(r)["state"] == "failed"
 
 
-def test_scheduled_lists_both_kinds_and_cancels(tmp_path):
-    r = q_rig(tmp_path, upload_key="K", profile="prof")
-    r.routes["GET /api/social/scheduled"] = httpx.Response(200, json={"scheduled_posts": [
-        {"job_id": "aaaa1111", "platform": "tiktok", "scheduled_date": "2030-01-01T10:00:00"}]})
+def test_scheduled_lists_and_cancels(tmp_path):
+    r = q_rig(tmp_path)
     schedule_at(r, NOW + timedelta(hours=1))
     run(r.bot.handle_update(msg("/scheduled")))
     out = last_json(r, "sendMessage")
     assert "1. Big title - Sat 14 Nov 2026 16:30 Asia/Kolkata" in out["text"]
-    assert "Upload-Post (id, platform, time):\naaaa1111  tiktok" in out["text"]
     assert kb_datas(out["reply_markup"]["inline_keyboard"]) == [f"qx:{KEY}"]
     press(r, f"qx:{KEY}")
     assert rec_of(r)["state"] == ""
     ed = last_json(r, "editMessageText")
-    assert "Big title" not in ed["text"] and "aaaa1111" in ed["text"]
+    assert ed["text"] == "Nothing scheduled."
     assert last_json(r, "answerCallbackQuery")["text"] == "Schedule cancelled."
 
 
-def test_scheduled_without_upload_post_still_lists_youtube(tmp_path):
+def test_scheduled_lists_nothing_then_the_upload(tmp_path):
     r = q_rig(tmp_path)
     run(r.bot.handle_update(msg("/scheduled")))
     assert r.texts()[-1] == "Nothing scheduled."
     schedule_at(r, NOW + timedelta(hours=1))
     run(r.bot.handle_update(msg("/scheduled")))
-    assert "1. Big title" in r.texts()[-1] and "UPLOAD_POST_API_KEY" not in r.texts()[-1]
-    assert r.named("GET /api/social/scheduled") == []
+    assert "1. Big title" in r.texts()[-1]
 
 
 def test_schedule_button_hidden_and_refused_when_uploads_off(tmp_path):

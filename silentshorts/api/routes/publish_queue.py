@@ -4,34 +4,16 @@ Names shared with the rest of the API are read as ``core.NAME`` (core is
 silentshorts.api.app) at call time, so app.py keeps one copy of the state
 and tests that patch ``app_module.NAME`` reach this code too.
 """
-import asyncio
-import contextlib
-import os
-
 from fastapi import APIRouter, HTTPException, Request
 
 from silentshorts.api import app as core
 from silentshorts.integrations import publish_queue as _pq
 
 
-@contextlib.asynccontextmanager
-async def _queue_without_telegram(_app):
-    """The Telegram bot owns the queue (app.lifespan starts it). With no bot but
-    an upload webhook, run the queue alone for as long as the API runs."""
-    task = None
-    if os.environ.get("N8N_UPLOAD_WEBHOOK_URL") and not core.BILLING_ENABLED:
-        from silentshorts.integrations import telegram_bot
-        if telegram_bot.queue_only(os.environ, core.BILLING_ENABLED):
-            task = asyncio.create_task(telegram_bot.run_queue_only(lambda: not core._draining))
-    yield
-    if task:
-        task.cancel()
+router = APIRouter()
 
 
-router = APIRouter(lifespan=_queue_without_telegram)
-
-
-# --- publish queue (self-host): the dashboard's view of the bot's clip queue ---
+# --- publish queue: the dashboard's view of the bot's clip queue ---
 
 
 def _queue_guard() -> None:
