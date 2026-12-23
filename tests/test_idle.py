@@ -11,7 +11,8 @@ from silentshorts.api import idle
 def quiet(monkeypatch):
     monkeypatch.setenv("IDLE_RESTART_MB", "400")
     monkeypatch.setattr(idle, "memory_mb", lambda: 900)
-    monkeypatch.setattr(idle.time, "monotonic", lambda: idle._last_use + idle.QUIET_SECONDS + 1)
+    monkeypatch.delenv("IDLE_RESTART_MINUTES", raising=False)
+    monkeypatch.setattr(idle.time, "monotonic", lambda: idle._last_use + 120 * 60 + 1)
     monkeypatch.setattr(idle.Activity, "current", None)
 
 
@@ -26,6 +27,13 @@ def test_not_while_busy_or_small_or_off_or_in_use(quiet, monkeypatch):
     monkeypatch.setattr(idle, "memory_mb", lambda: 900)
     monkeypatch.setenv("IDLE_RESTART_MB", "0")
     assert not idle.should_restart(False)
+
+
+def test_the_quiet_time_is_two_hours_unless_set(quiet, monkeypatch):
+    monkeypatch.setattr(idle.time, "monotonic", lambda: idle._last_use + 119 * 60)
+    assert not idle.should_restart(False)
+    monkeypatch.setenv("IDLE_RESTART_MINUTES", "30")
+    assert idle.should_restart(False)
 
 
 def test_a_request_counts_as_use(quiet, monkeypatch):
