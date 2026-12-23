@@ -1,21 +1,11 @@
-"""Picking the real error out of a job log, for the failure-rate alert.
+"""Picking the real error out of a job log.
 
-Regression cover for two prod alerts (22-jul-2026) that named the wrong
-subsystem because the classifier read the tail of the log instead of the error:
-a Gemini blip was reported as "ffmpeg/render" and a silent upload as a broken
-download path.
+It decides whether a failed job is retried and what the webhook reports, so the
+cause must win over the progress noise that follows it.
 """
 import pytest
 
-# app pulls in dotenv/fastapi/cloud at import time; the minimal CI env lacks
-# them, so skip there. Runs fully in the container/local where deps exist.
 app = pytest.importorskip("silentshorts.api.app")
-from silentshorts.cloud.alerts import _classify_failure
-
-
-def _classify(logs):
-    return _classify_failure(app._job_error_text(logs))
-
 
 def test_gemini_blip_is_not_blamed_on_ffmpeg():
     # The render noise that followed the error used to win, because it was last.
@@ -29,7 +19,8 @@ def test_gemini_blip_is_not_blamed_on_ffmpeg():
         "Analyzing Scenes:   0%|          | 0/67 [00:00<?, ?it/s]",
         "Process failed with exit code 1",
     ]
-    assert _classify(logs) == "gemini"
+    assert "empty response body" in app._job_error_text(logs)
+    assert "Scene engine" not in app._job_error_text(logs)
 
 
 def test_download_failure_survives_trailing_noise():
@@ -40,7 +31,7 @@ def test_download_failure_survives_trailing_noise():
         "🗑️  Cleaned up downloaded video.",
         "⏱️  Total execution time: 12.00s",
     ]
-    assert _classify(logs) == "youtube download"
+    assert "HTTP Error 403" in app._job_error_text(logs)
 
 
 def test_silent_upload_reports_no_audio():
@@ -49,7 +40,8 @@ def test_silent_upload_reports_no_audio():
         "❌ NO_AUDIO: This video has no audio track.",
         "Process failed with exit code 1",
     ]
-    assert _classify(logs) == "no audio"
+    assert "no audio track" in app._job_error_text(logs)
+    assert not app.is_transient_failure(logs)
 
 
 def test_falls_back_to_tail_when_nothing_looks_like_an_error():

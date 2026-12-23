@@ -1,29 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Moon, Sun } from 'lucide-react';
-import { currentTheme, setTheme, watchSystemTheme } from '../../lib/theme';
+import { currentTheme, setTheme } from '../../lib/theme';
 
-// Light/dark switch. Starts from the pre-paint value, follows the OS until clicked.
-export default function ThemeToggle({ className = '' }) {
-  const [theme, setLocal] = useState(() => document.documentElement.dataset.theme || currentTheme());
-  useEffect(() => {
-    const stop = watchSystemTheme();
-    const sync = () => setLocal(document.documentElement.dataset.theme);
-    const obs = new MutationObserver(sync);
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    // The app's studio surface can switch the theme in a layout effect that
-    // runs before this observer exists (landing <-> #app): read it once now.
-    sync();
-    return () => { stop(); obs.disconnect(); };
-  }, []);
+// Light/dark switch. Starts from the pre-paint value set in index.html.
+export default function ThemeToggle() {
+  const [theme, setLocal] = useState(currentTheme);
   const dark = theme === 'dark';
+  const toggle = () => {
+    const next = dark ? 'light' : 'dark';
+    setTheme(next);
+    setLocal(next);
+  };
   return (
     <button
       type="button"
-      onClick={() => setTheme(dark ? 'light' : 'dark')}
+      onClick={toggle}
       aria-pressed={dark}
       aria-label="Dark theme"
       title={dark ? 'Switch to light theme' : 'Switch to dark theme'}
-      className={`w-8 h-8 rounded-full flex items-center justify-center text-muted hover:text-ink hover:bg-paper3 transition-colors ${className}`}
+      className="w-8 h-8 rounded-full flex items-center justify-center text-muted hover:text-ink hover:bg-paper3 transition-colors"
     >
       {dark ? <Sun size={16} /> : <Moon size={16} />}
     </button>

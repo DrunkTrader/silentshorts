@@ -1,30 +1,10 @@
 # SilentShorts HTTP reference
 
-Base URL: `https://api.drunktrader.dev` (self-hosted: `http://localhost:8000`).
-Every call carries `Authorization: Bearer osk_...` or `X-API-Key: osk_...`.
-Self-hosted instances need no key, but do need a Gemini key, either in the
-server's environment or as an `X-Gemini-Key` header.
+Base URL: `http://localhost:8000`. No key is needed. The moment picker needs a
+Gemini key (in the server's environment or as an `X-Gemini-Key` header) or a local
+LLM configured on the server.
 
-The MCP server at `https://mcp.drunktrader.dev/mcp` wraps exactly these
-endpoints, forwarding your auth headers, so the two paths cannot drift.
-
-## Quota
-
-`GET /api/me`
-
-```json
-{
-  "plan": "free",
-  "entitled": false,
-  "minutes": { "plan_allowance": 20, "plan_used": 4, "plan_remaining": 16,
-               "topup_remaining": 0, "remaining": 16 },
-  "upload_post_profile": null
-}
-```
-
-`upload_post_profile` is null when no social account is connected, which means
-publishing will fail. On a self-hosted instance this endpoint is not mounted at
-all and returns 404, which simply means there is no quota to report.
+The MCP server at `/mcp` wraps these endpoints, so the two paths cannot drift.
 
 ## Start a job
 
@@ -68,9 +48,7 @@ Quality gate, also HTTP 200:
 
 Ask the user, then resubmit the identical body with `force_low_quality: true`.
 
-Errors: **402** `{"detail": {"error": "quota_exceeded", "minutes_required": 12,
-"minutes_remaining": 3}}`, **429** too many jobs already running, **400** the
-source duration could not be determined.
+**400** means the request or the source was refused; `detail` says why.
 
 ## Poll a job
 
@@ -78,10 +56,8 @@ source duration could not be determined.
 where status is `queued`, `processing`, `completed` or `failed`. `result.clips`
 appears once completed, each entry carrying `title`,
 `video_title_for_youtube_short`, `video_description_for_tiktok`,
-`video_description_for_instagram`, `start`, `end` and `video_url`. A relative
-`video_url` is relative to the API base and, on the hosted service, needs the
-same API key header to download; each clip also carries `download_url`, an
-absolute link signed for 24 hours that works without it.
+`video_description_for_instagram`, `start`, `end` and `video_url`, relative to the
+API base.
 
 Poll every 30 to 60 seconds. Prefer a webhook.
 
@@ -94,13 +70,11 @@ Fired once per job, on success and on failure, so a flow never hangs:
   "event": "job.completed",
   "job_id": "0f0a...",
   "status": "completed",
-  "clips": [ { "index": 0, "title": "...", "video_url": "...", "download_url": "..." } ]
+  "clips": [ { "index": 0, "title": "...", "video_url": "..." } ]
 }
 ```
 
 A failed job sends `"event": "job.failed"` with an `error` string and no clips.
-`download_url` is a presigned link valid for 24 hours (hosted service only).
-
 The URL must be public HTTPS; it is validated at submit time and re-resolved at
 delivery time, so a URL that points at a private address is refused. With a
 `webhook_secret`, the **raw request body** is signed HMAC-SHA256 and sent as
@@ -144,24 +118,4 @@ subject tracking); omit it to keep the clip's current framing. Anything outside
 the clip's original range, or any non-auto `framing`, re-runs the reframe engine
 and needs the retained source video.
 
-## Publish
-
-`POST /api/social/post`
-
-```json
-{ "job_id": "...", "clip_index": 0, "platforms": ["tiktok", "instagram", "youtube"],
-  "title": "...", "description": "...",
-  "scheduled_date": "2026-08-25T18:00:00Z", "timezone": "Europe/Madrid" }
-```
-
-Omit `scheduled_date` to post now. Uploads are asynchronous. TikTok arrives as a
-draft in the app; Instagram and YouTube publish directly.
-
-Queue: `GET /api/social/scheduled`, and
-`DELETE /api/social/scheduled/{job_id}` to cancel one before it goes out.
-
-Analytics of what was published: `GET /api/social/analytics` (profile totals),
-`GET /api/social/analytics/posts` (per post), and
-`GET /api/social/analytics/impressions` (windowed, e.g. `?period=last_week`).
-
-Full generated API docs: <https://api.drunktrader.dev/docs>.
+Full generated API docs: `http://localhost:8000/docs`.

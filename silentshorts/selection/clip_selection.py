@@ -568,8 +568,10 @@ def bound_clips(shorts, items, video_duration, min_secs, max_secs):
     Returns ``(kept, notes)``; ``notes`` are short reasons, never transcript
     text. A clip with end <= start is dropped (never repaired); the rest are
     clamped to [0, duration] and to the [search_start, search_end] of their
-    source window (a merged window answers to any member id), dropped when what
-    is left is under ``min_secs`` and trimmed to ``max_secs`` keeping the start.
+    source window (a merged window answers to any member id), and trimmed to
+    ``max_secs`` keeping the start. One under ``min_secs`` that sits inside its
+    window grows there, the end first (small local models often stop short of the
+    minimum); one that is short because it lay outside is dropped.
     """
     owner = {}
     for w in items:
@@ -598,7 +600,12 @@ def bound_clips(shorts, items, video_duration, min_secs, max_secs):
         na, nb = min(max(a, lo), hi), min(max(b, lo), hi)
         if (na, nb) != (a, b):
             notes.append(f"clamped {tag}: {a:g}-{b:g} -> {na:g}-{nb:g}")
-        if nb - na < min_secs:
+        if (na, nb) == (a, b) and nb - na < min_secs <= hi - lo:
+            short = nb - na
+            nb = min(na + min_secs, hi)
+            na = nb - min_secs
+            notes.append(f"extended {tag}: {short:g}s -> {min_secs:g}s")
+        if nb - na < min_secs - 1e-6:
             notes.append(f"dropped {tag}: under {min_secs:g}s after clamping")
             continue
         if nb - na > max_secs:

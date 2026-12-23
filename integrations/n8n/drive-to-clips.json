@@ -1,0 +1,1079 @@
+{
+  "id": "ssDriveToClips01",
+  "name": "SilentShorts: Drive to clips",
+  "nodes": [
+    {
+      "id": "f321a13f-23bd-5e3a-be84-9b25cda8d7a1",
+      "name": "Read me",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -60
+      ],
+      "parameters": {
+        "content": "## Drive to clips\nEvery 5 minutes, takes the oldest video in the input folder (if SilentShorts is not busy), clips it with SilentShorts and gives each clip a publish time.\n\n**Fill in `Settings`, the only node to edit.** Setup: `docs/n8n.md`.\n\n`job_options` is merged into the `/api/process` request, for example `{\"target_clips\": 5, \"layouts\": \"split\"}`.",
+        "width": 460,
+        "height": 300,
+        "color": 4
+      }
+    },
+    {
+      "id": "f07791d7-c93f-52ce-921a-c09839290fb7",
+      "name": "Failure note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2840,
+        800
+      ],
+      "parameters": {
+        "content": "A video that fails moves to the failed folder and the run shows red with the reason. To retry, move it back to the input folder. Other videos are not affected.",
+        "width": 480,
+        "height": 160,
+        "color": 3
+      }
+    },
+    {
+      "id": "93fccf7b-5077-52db-adbe-36a6195b35e1",
+      "name": "Every 5 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "cb27c742-9c58-5eeb-96b8-d59fdc96cf4f",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        200,
+        300
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bdb72ddb-2e4f-5bbf-8f1c-cab37b9881eb",
+              "name": "input_folder",
+              "type": "string",
+              "value": "PASTE THE LINK OF THE INPUT FOLDER"
+            },
+            {
+              "id": "502e5688-c5e7-5071-882c-5384384a5154",
+              "name": "processing_folder",
+              "type": "string",
+              "value": "PASTE THE LINK OF THE PROCESSING FOLDER"
+            },
+            {
+              "id": "cd17a7a4-7941-5130-b9ed-9359418e4691",
+              "name": "done_folder",
+              "type": "string",
+              "value": "PASTE THE LINK OF THE DONE FOLDER"
+            },
+            {
+              "id": "1e2dd060-3c1e-53c9-b654-367bc2172484",
+              "name": "failed_folder",
+              "type": "string",
+              "value": "PASTE THE LINK OF THE FAILED FOLDER"
+            },
+            {
+              "id": "8c9fdc16-0f59-5bb4-afc9-c9774df658c6",
+              "name": "api_base",
+              "type": "string",
+              "value": "http://127.0.0.1:8000"
+            },
+            {
+              "id": "649b6cbe-af06-54a7-8ff2-ebf028d61e78",
+              "name": "job_options",
+              "type": "object",
+              "value": "{}"
+            },
+            {
+              "id": "6b105484-e525-5c84-a3d6-f4f7e1c1861d",
+              "name": "job_timeout_hours",
+              "type": "number",
+              "value": 12
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "271f1201-b4a0-5de5-b69e-38fd4667e45c",
+      "name": "Find videos",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        400,
+        300
+      ],
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "fileFolder",
+        "operation": "search",
+        "searchMethod": "query",
+        "queryString": "mimeType contains 'video/'",
+        "returnAll": true,
+        "filter": {
+          "folderId": {
+            "__rl": true,
+            "mode": "url",
+            "value": "={{ $json.input_folder }}"
+          },
+          "whatToSearch": "files"
+        },
+        "options": {
+          "fields": [
+            "*"
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "c9736dfb-5858-5d31-a04d-834b8ffe6f15",
+      "name": "Oldest first",
+      "type": "n8n-nodes-base.sort",
+      "typeVersion": 1,
+      "position": [
+        600,
+        300
+      ],
+      "parameters": {
+        "sortFieldsUi": {
+          "sortField": [
+            {
+              "fieldName": "createdTime",
+              "order": "ascending"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "60be4373-adc7-5f36-bc9a-c9bc4fe12ee6",
+      "name": "Oldest video",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        800,
+        300
+      ],
+      "parameters": {
+        "maxItems": 1
+      }
+    },
+    {
+      "id": "db7392b6-08ef-5c53-b3ea-89e885a16a70",
+      "name": "Read publish queue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Settings').first().json.api_base }}/api/publish-queue",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "cc72ba9e-5652-5299-b047-eea90a968f46",
+      "name": "Already queued?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "9ca21f45-a898-5acc-91ec-3f82d7a2e45b",
+              "leftValue": "={{ $json.items.some(i => i.source.drive_file_id === $('Oldest video').first().json.id) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "083ac9bb-244d-52b5-9e6f-3b6100fcebae",
+      "name": "Read active jobs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1400,
+        400
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Settings').first().json.api_base }}/api/jobs/active",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "20e3a302-10af-56d3-aa9e-9376ccf1e155",
+      "name": "SilentShorts busy?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1600,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "3ce2a849-e12a-5f0e-86c7-cff46fe1625d",
+              "leftValue": "={{ $json.jobs.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9c70dd85-dde6-5964-b87e-be82e222f183",
+      "name": "Claim video",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1800,
+        500
+      ],
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "move",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Oldest video').first().json.id }}"
+        },
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $('Settings').first().json.processing_folder }}"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "96cd2a29-b3c6-5271-a7e1-d8d29b19e643",
+      "name": "Reserve upload",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2020,
+        500
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.api_base }}/api/uploads",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filename: $('Oldest video').first().json.name }) }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "152a968a-9bf7-5694-9000-755b7af794cb",
+      "name": "Download video",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2220,
+        500
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "=https://www.googleapis.com/drive/v3/files/{{ $('Oldest video').first().json.id }}?alt=media&supportsAllDrives=true",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {
+          "timeout": 3600000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "notes": "Streams to disk. The Google Drive node would load the whole video into memory.",
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "655312dd-e4aa-5f8e-8e85-222632cbbe00",
+      "name": "Send video",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        500
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Settings').first().json.api_base }}/api/uploads/{{ $('Reserve upload').first().json.upload_id }}",
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "timeout": 3600000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "15d4be06-fa38-5c24-bafb-74853d879ae5",
+      "name": "Start job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2620,
+        500
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.api_base }}/api/process",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ...$('Settings').first().json.job_options, upload_id: $('Reserve upload').first().json.upload_id, acknowledged: true }) }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "925599b9-e3be-5c58-ab87-13d20bfe28e2",
+      "name": "Wait 70 seconds",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2820,
+        500
+      ],
+      "parameters": {
+        "amount": 70,
+        "unit": "seconds"
+      },
+      "webhookId": "37c50dae-ff76-571a-ba2c-8b2baaeb6fa2"
+    },
+    {
+      "id": "0c836f88-2c40-5a65-ac04-030181b032d1",
+      "name": "Check job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3020,
+        500
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Settings').first().json.api_base }}/api/status/{{ $('Start job').first().json.job_id }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "76141301-85d8-5145-8af1-8b6caec166b2",
+      "name": "Job finished?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3220,
+        500
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "8e503188-0363-535b-8ef9-ee956c11ee3d",
+                    "leftValue": "={{ $json.body?.status === 'completed' && $json.body.result?.clips?.length > 0 }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "clips ready"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "53817907-26b7-5dda-a62d-df92b3d0fd70",
+                    "leftValue": "={{ $json.statusCode === 404 || ['completed', 'failed', 'cancelled'].includes($json.body?.status) || $runIndex * 70 > $('Settings').first().json.job_timeout_hours * 3600 }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "failed"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "still running"
+        }
+      }
+    },
+    {
+      "id": "4c0c2943-15b4-54d0-b53a-899299b99247",
+      "name": "Queue and schedule clips",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3460,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.api_base }}/api/publish-queue/enqueue",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ job_id: $('Start job').first().json.job_id, auto_schedule: true, source: { kind: 'drive', name: $('Oldest video').first().json.name, drive_file_id: $('Oldest video').first().json.id } }) }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "aede5072-1c03-5689-804b-20c42c56e96f",
+      "name": "Move to done",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        3660,
+        200
+      ],
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "move",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Oldest video').first().json.id }}"
+        },
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $('Settings').first().json.done_folder }}"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "7446a26b-8899-517c-80ad-f5cec5f1618c",
+      "name": "Any clip without a time?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3860,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "b076a772-d73e-5de2-aceb-84f9d4a63535",
+              "leftValue": "={{ $('Queue and schedule clips').isExecuted && !!$('Queue and schedule clips').first().json.not_scheduled }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d32813ec-fad6-5e16-9c52-cb99a97eacf9",
+      "name": "Stop: clips wait for a time",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        4060,
+        200
+      ],
+      "parameters": {
+        "errorMessage": "=The clips of {{ $('Oldest video').first().json.name }} are in the publish queue, but some have no publish time: {{ $('Queue and schedule clips').first().json.not_scheduled }}. Schedule them in the dashboard."
+      }
+    },
+    {
+      "id": "fad42568-c071-516c-9524-cab29f55e4ae",
+      "name": "What went wrong",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        3460,
+        620
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "e21c1084-0d27-599c-99c8-4f9375011245",
+              "name": "reason",
+              "type": "string",
+              "value": "={{ $json.error ? ($json.error.message ?? $json.error) : $json.statusCode === 404 ? 'the job is gone from SilentShorts' : $json.body?.status === 'completed' ? 'no clips were found' : ['failed', 'cancelled'].includes($json.body?.status) ? 'the job ended as ' + $json.body.status + ': ' + ($json.body.logs ?? []).slice(-1) : 'the job took too long' }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ed06345b-348b-53f5-b35a-00422293aa08",
+      "name": "Cancel job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3660,
+        620
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Settings').first().json.api_base }}/api/jobs/{{ $('Start job').isExecuted ? $('Start job').first(0)?.json?.job_id ?? 'none' : 'none' }}/cancel",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "c9075103-3fd3-510c-8ed4-50cefd6796e7",
+      "name": "Drop upload",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3860,
+        620
+      ],
+      "parameters": {
+        "method": "DELETE",
+        "url": "={{ $('Settings').first().json.api_base }}/api/uploads/{{ $('Reserve upload').isExecuted ? $('Reserve upload').first(0)?.json?.upload_id ?? 'none' : 'none' }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "9efc0a52-e6d2-5c9b-a137-421c9f793cf2",
+      "name": "Move to failed",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        4060,
+        620
+      ],
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "file",
+        "operation": "move",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Oldest video').first().json.id }}"
+        },
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $('Settings').first().json.failed_folder }}"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "b16bdc56-7fe6-5f10-aac3-9d17b8a974b6",
+      "name": "Stop: video failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        4260,
+        620
+      ],
+      "parameters": {
+        "errorMessage": "={{ $('Oldest video').first().json.name }}: {{ $('What went wrong').first().json.reason }}"
+      }
+    }
+  ],
+  "connections": {
+    "Every 5 minutes": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Find videos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find videos": {
+      "main": [
+        [
+          {
+            "node": "Oldest first",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Oldest first": {
+      "main": [
+        [
+          {
+            "node": "Oldest video",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Oldest video": {
+      "main": [
+        [
+          {
+            "node": "Read publish queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read publish queue": {
+      "main": [
+        [
+          {
+            "node": "Already queued?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already queued?": {
+      "main": [
+        [
+          {
+            "node": "Move to done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read active jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read active jobs": {
+      "main": [
+        [
+          {
+            "node": "SilentShorts busy?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SilentShorts busy?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Claim video",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim video": {
+      "main": [
+        [
+          {
+            "node": "Reserve upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reserve upload": {
+      "main": [
+        [
+          {
+            "node": "Download video",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "What went wrong",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download video": {
+      "main": [
+        [
+          {
+            "node": "Send video",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "What went wrong",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send video": {
+      "main": [
+        [
+          {
+            "node": "Start job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "What went wrong",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start job": {
+      "main": [
+        [
+          {
+            "node": "Wait 70 seconds",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "What went wrong",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue and schedule clips": {
+      "main": [
+        [
+          {
+            "node": "Move to done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "What went wrong",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 70 seconds": {
+      "main": [
+        [
+          {
+            "node": "Check job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check job": {
+      "main": [
+        [
+          {
+            "node": "Job finished?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Job finished?": {
+      "main": [
+        [
+          {
+            "node": "Queue and schedule clips",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "What went wrong",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait 70 seconds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move to done": {
+      "main": [
+        [
+          {
+            "node": "Any clip without a time?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any clip without a time?": {
+      "main": [
+        [
+          {
+            "node": "Stop: clips wait for a time",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "What went wrong": {
+      "main": [
+        [
+          {
+            "node": "Cancel job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cancel job": {
+      "main": [
+        [
+          {
+            "node": "Drop upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drop upload": {
+      "main": [
+        [
+          {
+            "node": "Move to failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move to failed": {
+      "main": [
+        [
+          {
+            "node": "Stop: video failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all"
+  },
+  "pinData": {}
+}

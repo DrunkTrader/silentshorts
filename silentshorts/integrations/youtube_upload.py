@@ -264,10 +264,6 @@ def _fail(status: int, error: str) -> JSONResponse:
 def default_category() -> str:
     raw = os.environ.get("YOUTUBE_CATEGORY_ID", "").strip()
     return raw if CATEGORY_RE.fullmatch(raw) else "22"
-def _billing() -> bool:
-    return os.environ.get("BILLING_ENABLED", "").lower() in ("1", "true", "yes")
-
-
 def _clean(text: str) -> str:
     return text.replace("<", "").replace(">", "")   # YouTube refuses both in titles/descriptions
 
@@ -284,8 +280,8 @@ def _tags(raw: str) -> list:
 @router.post("/api/integrations/youtube/upload")
 async def youtube_upload_endpoint(request: Request):
     secret = os.environ.get("N8N_WEBHOOK_SECRET", "")
-    if _billing() or not secret:
-        raise HTTPException(404)   # fail closed: no secret, no endpoint; never in the Cloud
+    if not secret:
+        raise HTTPException(404)   # fail closed: no secret, no endpoint
     given = request.headers.get("x-silentshorts-secret", "")
     if not hmac.compare_digest(given.encode(), secret.encode()):
         return _fail(401, "wrong or missing X-SilentShorts-Secret")

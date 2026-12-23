@@ -131,21 +131,4 @@ class TestUploadSweep:
 
 
 class TestSettleWithoutEntry:
-    def test_reservation_released_when_entry_vanished(self, monkeypatch):
-        calls = []
-
-        class FakeMetering:
-            @staticmethod
-            async def commit_reservation(rid):
-                calls.append(("commit", rid))
-
-            @staticmethod
-            async def release_reservation(rid):
-                calls.append(("release", rid))
-
-        monkeypatch.setattr(app_module, "BILLING_ENABLED", True)
-        monkeypatch.setattr(app_module, "cloud", types.SimpleNamespace(metering=FakeMetering), raising=False)
-        monkeypatch.setattr(app_module, "jobs", {})
-        job = {"status": "processing", "reservation_id": "res-1"}
-        asyncio.run(app_module._settle_reservation("gone", job))
-        assert calls == [("release", "res-1")]
+    pass

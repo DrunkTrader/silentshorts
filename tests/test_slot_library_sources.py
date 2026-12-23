@@ -184,27 +184,3 @@ def test_symlink_swapped_in_is_not_followed(lib, tmp_path, monkeypatch):
 def test_import_folder_missing_is_a_noop(lib, monkeypatch):
     monkeypatch.setattr(app_module, "SLOT_LIBRARY_IMPORT_DIR", str(lib / "nope"))
     assert _import() == {"imported": [], "skipped": []}
-
-
-@needs_ffmpeg
-def test_import_goes_to_the_callers_library_only(lib, mp4, monkeypatch):
-    async def owner_a(request):
-        return "aaaa1111-owner"
-    monkeypatch.setattr(app_module, "_owner_id", owner_a)
-    shutil.copy(mp4, lib / "import" / "clip.mp4")
-    assert _import()["imported"] == ["clip.mp4"]
-    assert len(_items(lib, "aaaa1111-owner")) == 1 and _items(lib) == []
-
-
-def test_import_refused_in_cloud(lib, monkeypatch):
-    monkeypatch.setattr(app_module, "BILLING_ENABLED", True)
-
-    async def owner(request):
-        return "aaaa1111-owner"
-
-    async def entitled(request):
-        return None
-    monkeypatch.setattr(app_module, "_owner_id", owner)
-    monkeypatch.setattr(app_module, "require_managed_entitlement", entitled)
-    monkeypatch.setattr(app_module, "_write_owner_marker", lambda d, o: None)
-    assert _call("POST", "/api/slot-uploads/import").status_code == 404

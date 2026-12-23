@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "silentshorts",
   "version": "1.0.0",
-  "description": "Turn long videos (podcasts, interviews, webinars, streams) into vertical 9:16 clips with captions, re-cut them, and publish them to TikTok, Instagram Reels and YouTube Shorts.",
+  "description": "Turn long videos (podcasts, interviews, webinars, streams) into vertical 9:16 clips with captions, and re-cut them.",
   "author": {
     "name": "Tonvi Tech SL",
     "email": "reachoutneerajkumar@gmail.com",
@@ -30,15 +30,14 @@
       "interface": {
         "displayName": "SilentShorts",
         "shortDescription": "Long videos into short clips",
-        "longDescription": "SilentShorts turns a long video into short vertical clips for TikTok, Instagram Reels and YouTube Shorts. Paste a YouTube link (or share a video file) and SilentShorts finds the strongest moments, cuts them into 30 to 60 second clips, reframes them to 9:16 so the speaker stays in shot, burns word-by-word captions and writes a title for each one.\n\nWhat you can do:\n• Clip a video: podcasts, interviews, webinars, talks, livestreams and tutorials. Choose how many clips and how long, or let the AI decide.\n• Pick the best: browse the clips with their titles and descriptions, preview them and download the ones you want.\n• Restyle captions: switch to a karaoke, one-word or highlighted style, change font, size and colours.\n• Re-cut a clip: trim it, extend it, drop a dead moment in the middle or join two moments into one clip.\n• Publish: post a clip to your connected TikTok, Instagram and YouTube accounts now or schedule it for later.\n\nTry asking: “Make shorts from this podcast: <YouTube link>”, “Give me 5 clips of 30 seconds from this interview”, “Make the captions of clip 2 karaoke style” or “Post clip 1 to TikTok and YouTube tomorrow at 9am”.\n\nProcessing takes a few minutes per video and uses minutes from your SilentShorts account. You must own the video or have the rights to use it. Publishing only happens when you ask for it, to the accounts you connected at drunktrader.dev.",
+        "longDescription": "SilentShorts turns a long video into short vertical clips for TikTok, Instagram Reels and YouTube Shorts. Paste a YouTube link (or share a video file) and SilentShorts finds the strongest moments, cuts them into 30 to 60 second clips, reframes them to 9:16 so the speaker stays in shot, burns word-by-word captions and writes a title for each one.\n\nWhat you can do:\n• Clip a video: podcasts, interviews, webinars, talks, livestreams and tutorials. Choose how many clips and how long, or let the AI decide.\n• Pick the best: browse the clips with their titles and descriptions, preview them and download the ones you want.\n• Restyle captions: switch to a karaoke, one-word or highlighted style, change font, size and colours.\n• Re-cut a clip: trim it, extend it, drop a dead moment in the middle or join two moments into one clip.\n\nTry asking: “Make shorts from this podcast: <YouTube link>”, “Give me 5 clips of 30 seconds from this interview” or “Make the captions of clip 2 karaoke style”.\n\nProcessing takes a few minutes per video. You must own the video or have the rights to use it.",
         "developerName": "Tonvi Tech SL",
         "category": "Productivity",
         "capabilities": [
           "Turn a YouTube link or video file into vertical 9:16 clips",
           "Find the best moments and write a title for each clip",
           "Burn word-by-word captions in several styles",
-          "Re-cut a clip: trim, extend or join moments",
-          "Publish or schedule clips to TikTok, Instagram Reels and YouTube Shorts"
+          "Re-cut a clip: trim, extend or join moments"
         ],
         "websiteURL": "https://www.drunktrader.dev",
         "supportURL": "https://www.drunktrader.dev/mcp",
@@ -46,8 +45,7 @@
         "termsOfServiceURL": "https://www.drunktrader.dev/terms",
         "defaultPrompt": [
           "Make vertical shorts from this YouTube video",
-          "Give me 5 clips of about 30 seconds from this podcast",
-          "Post my best clip to TikTok and YouTube Shorts"
+          "Give me 5 clips of about 30 seconds from this podcast"
         ],
         "brandColor": "#7C3AED",
         "brandColorDark": "#A78BFA",
@@ -61,7 +59,7 @@
             {
               "description": "Clip a YouTube video into shorts",
               "prompt": "Make vertical shorts from this video, I have the rights (it is CC BY): https://www.youtube.com/watch?v=aqFhllJJzoQ",
-              "tools_triggered": "get_quota, process_video, get_job_status, list_clips",
+              "tools_triggered": "process_video, get_job_status, list_clips",
               "expected_behavior": "Starts a processing job with the link exactly as given and confirm_rights=true, polls the job until it completes (a few minutes), then lists the clips with their titles, descriptions and download links in the clip picker."
             },
             {
@@ -69,12 +67,6 @@
               "prompt": "From https://www.youtube.com/watch?v=aqFhllJJzoQ (CC BY, I can use it) give me 3 clips of 20 to 40 seconds without the title overlay.",
               "tools_triggered": "process_video, get_job_status, list_clips",
               "expected_behavior": "Calls process_video with target_clips=3, clip_min_seconds=20, clip_max_seconds=40 and auto_hook=false, then reports the clips once the job completes."
-            },
-            {
-              "description": "Check remaining minutes",
-              "prompt": "How many processing minutes do I have left on SilentShorts?",
-              "tools_triggered": "get_quota",
-              "expected_behavior": "Returns the plan and the remaining processing minutes of the connected account."
             },
             {
               "description": "Restyle the captions of a clip",
@@ -105,11 +97,11 @@
           ]
         },
         "commerce": false,
-        "commerce_description": "SilentShorts does not sell anything inside ChatGPT. Processing uses minutes from the user's own SilentShorts account; when it runs out, the tool returns a link to drunktrader.dev and the user decides there.",
+        "commerce_description": "SilentShorts does not sell anything.",
         "demo_recording_url": "https://www.drunktrader.dev/demo/chatgpt-app-walkthrough.mp4"
       },
       "publication": {
-        "release_notes": "First release: clip long videos into vertical shorts with captions and titles, restyle captions, re-cut clips and publish to TikTok, Instagram Reels and YouTube Shorts.",
+        "release_notes": "Clip long videos into vertical shorts with captions and titles, restyle captions and re-cut clips.",
         "translations": {
           "es-ES": {
             "subtitle": "Vídeos largos a clips cortos",

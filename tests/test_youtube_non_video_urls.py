@@ -6,6 +6,7 @@ entry. In the prod container on 17-sep-2026 one search URL held the probe
 for 2220 s and failed on an entry that "premieres in 4 days", having paid
 the per-GB proxy three times that day for the same nothing.
 """
+import os
 import sys
 import types
 
@@ -54,48 +55,25 @@ def test_pages_that_are_not_one_video_are_named(url, word):
     assert word in youtube_non_video_reason(url)
 
 
-class TestTheProbeRefusesBeforeAnyRequest:
-    def test_no_ytdlp_call_and_no_paid_event(self, monkeypatch):
-        metering = pytest.importorskip("silentshorts.cloud.metering")
-        from silentshorts.api import security_utils
-        monkeypatch.setattr(security_utils, "assert_public_url", lambda u: u)
-        monkeypatch.setenv("STATIC_PROXY_URLS", "http://s1")
-        monkeypatch.setenv("PROXY_URL", "http://paid")
-        calls = []
-
-        class _YDL:
-            def __init__(self, opts):
-                calls.append(opts)
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def extract_info(self, url, download=False):
-                return {"duration": 1}
-
-        monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=_YDL))
-        monkeypatch.setattr(metering, "_ffprobe_url_seconds",
-                            lambda url, timeout=30: (_ for _ in ()).throw(AssertionError("ffprobe ran")))
-        metering.pop_paid_probe_events()
-
-        with pytest.raises(NotASingleVideo) as exc:
-            metering.probe_url_minutes("https://www.youtube.com/results?search_query=GAlatins+6")
-
-        assert "search" in str(exc.value)
-        assert calls == []
-        assert metering.pop_paid_probe_events() == []
-
-
-def test_js_runtime_follows_what_is_on_path(monkeypatch):
+@pytest.mark.skipif(os.name == "nt", reason="the stub runtime is a shell script")
+def test_js_runtime_follows_what_is_on_path(monkeypatch, tmp_path):
     import shutil
     from silentshorts.pipeline import yt_clients
-    paths = {"node": "/x/node"}
+
+    def stub(name):
+        p = tmp_path / name
+        p.write_text("#!/bin/sh\nexit 0\n")
+        p.chmod(0o755)
+        return str(p)
+
+    paths = {"node": stub("node")}
     monkeypatch.setattr(shutil, "which", lambda n: paths.get(n))
+    yt_clients.js_runtimes.cache_clear()
     assert yt_clients.js_runtimes() == {"node": {}}
-    paths["deno"] = "/x/deno"
+    paths["deno"] = stub("deno")
+    yt_clients.js_runtimes.cache_clear()
     assert yt_clients.js_runtimes() == {"deno": {}}
     paths.clear()
+    yt_clients.js_runtimes.cache_clear()
     assert yt_clients.js_runtimes() == {}
+    yt_clients.js_runtimes.cache_clear()

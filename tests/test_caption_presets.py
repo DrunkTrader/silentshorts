@@ -66,7 +66,8 @@ def test_mcp_one_word_and_resize_set_the_line_budget():
 def test_unknown_preset_is_a_400():
     import pytest
     from fastapi import HTTPException
-    from silentshorts.api.app import SubtitleRequest, add_subtitles
+    from silentshorts.api.app import SubtitleRequest
+    from silentshorts.api.routes.overlays import add_subtitles
     with pytest.raises(HTTPException) as exc:
         asyncio.run(add_subtitles(SubtitleRequest(job_id="j", clip_index=0, preset="nope"), None))
     assert exc.value.status_code == 400

@@ -120,6 +120,18 @@ def test_bound_drops_reversed_clip_without_repair():
     assert kept == [] and "end <= start" in notes[0]
 
 
+def test_bound_grows_a_short_clip_inside_its_window():
+    kept, notes = _bound([_c(120, 130)])
+    assert (kept[0]["start"], kept[0]["end"]) == (120, 135) and "extended" in notes[0]
+    kept, _ = _bound([_c(262, 270)])   # no room after it: the start moves instead
+    assert (kept[0]["start"], kept[0]["end"]) == (255, 270)
+
+
+def test_bound_drops_a_short_clip_its_window_cannot_hold():
+    small = [{"id": "window_001", "start": 100, "end": 110, "search_start": 98, "search_end": 111}]
+    assert _bound([_c(101, 109)], small)[0] == []
+
+
 def test_bound_clamps_to_window_search_span():
     kept, _ = _bound([_c(100, 400)])  # 100-270 clamped, then trimmed to 60 keeping the start
     assert (kept[0]["start"], kept[0]["end"]) == (100, 160)

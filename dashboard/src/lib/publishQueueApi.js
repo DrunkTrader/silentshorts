@@ -3,15 +3,13 @@ import { apiJson, ApiError } from './api';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
-// {unavailable: reason} when the server has no queue (404 hosted, 503 bot off).
+// {unavailable: reason} when the queue is offline (503: the Telegram bot is off).
 export async function fetchQueue() {
   try {
     return { data: await apiJson('/api/publish-queue') };
   } catch (e) {
-    if (e instanceof ApiError && (e.status === 404 || e.status === 503)) {
-      return { unavailable: e.status === 503
-        ? (e.detail || 'The queue is offline: the Telegram bot is not running.')
-        : 'The publish queue is only available on a self-hosted server.' };
+    if (e instanceof ApiError && e.status === 503) {
+      return { unavailable: e.detail || 'The queue is offline: the Telegram bot is not running.' };
     }
     throw e;
   }
@@ -26,13 +24,12 @@ export const putDefaultPrivacy = (privacy) => apiJson('/api/publish-queue/settin
 });
 
 // One probe for the app shell: should the nav show the tab at all.
-export function usePublishQueueAvailable(enabled) {
+export function usePublishQueueAvailable() {
   const [available, setAvailable] = useState(false);
   useEffect(() => {
-    if (!enabled) { setAvailable(false); return undefined; }
     let live = true;
-    fetchQueue().then((r) => { if (live) setAvailable(!r.unavailable); }).catch(() => { if (live) setAvailable(false); });
+    fetchQueue().then((r) => { if (live) setAvailable(!r.unavailable); }).catch(() => {});
     return () => { live = false; };
-  }, [enabled]);
+  }, []);
   return available;
 }

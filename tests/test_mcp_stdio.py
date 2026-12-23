@@ -27,7 +27,7 @@ MESSAGES = [
 
 @pytest.fixture(scope="module")
 def responses():
-    env = dict(os.environ, BILLING_ENABLED="0", PYTHONPATH=REPO)
+    env = dict(os.environ, PYTHONPATH=REPO)
     env.pop("PROXY_URL", None)
     proc = subprocess.run(
         [sys.executable, "-u", "-m", "silentshorts.api.mcp_stdio"],

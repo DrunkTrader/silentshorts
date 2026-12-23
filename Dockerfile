@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy and install Python dependencies
-COPY requirements.txt requirements-billing.txt requirements-cpu.lock requirements-gpu.lock ./
+COPY requirements.txt requirements-cpu.lock requirements-gpu.lock ./
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 RUN pip install --no-cache-dir pip==26.3
@@ -28,13 +28,12 @@ RUN if [ "$GPU" != "1" ]; then \
 # in. requirements-gpu.lock adds the user-space CUDA libs (cuBLAS 12 + cuDNN 9
 # for CTranslate2, onnx-asr + onnxruntime-gpu for Parakeet; the NVIDIA runtime
 # injects the driver). pip check fails the build if a lock misses a dependency;
-# the --no-index pass fails it if requirements*.txt lists something the lock
-# does not have. The billing deps are installed always so one image serves
-# both modes; they are only imported when BILLING_ENABLED is set.
+# the --no-index pass fails it if requirements.txt lists something the lock
+# does not have.
 RUN if [ "$GPU" = "1" ]; then LOCK=requirements-gpu.lock; else LOCK=requirements-cpu.lock; fi \
  && pip install --no-cache-dir --no-deps -r "$LOCK" \
  && pip check \
- && pip install --no-index --no-deps -q -r requirements.txt -r requirements-billing.txt
+ && pip install --no-index --no-deps -q -r requirements.txt
 
 # osrender (osrender/, Rust): renders a reframed clip in one pass on the GPU
 # (gpu_render.py). Only GPU builds compile it; the CPU image ships without it
@@ -116,7 +115,7 @@ RUN pip install --upgrade --pre --no-cache-dir "yt-dlp[default]" bgutil-ytdlp-po
 COPY . .
 
 # Every ffmpeg the app starts goes through bin/ffmpeg, which caps its decoder
-# and filter threads (docs/architecture/jobs-and-deploys.md). Uncapped, each
+# and filter threads (docs/architecture/jobs.md). Uncapped, each
 # one sized its pools to the whole machine; at 2 the same encode used less
 # than half the CPU and finished sooner on a busy host, byte-identical.
 ENV PATH="/app/bin:$PATH" FFMPEG_THREADS=2
@@ -147,25 +146,8 @@ RUN python -c "from ultralytics import YOLO; YOLO('assets/models/yolov8n.pt')"
 # Expose FastAPI port
 EXPOSE 8000
 
-# Run FastAPI app. --proxy-headers + --forwarded-allow-ips trust the reverse
-# proxy's X-Forwarded-Proto so generated URLs (e.g. the OAuth redirect_uri) use
-# https in production instead of the internal http scheme.
-# --timeout-graceful-shutdown bounds how long uvicorn waits for in-flight
-# connections once app.py's drain has handed it the SIGTERM. Without it the
-# default is "forever": an open range download of /api/source kept the old
-# container alive for the whole 900 s stop grace period on 2026-08-25, with
-# its listening socket already closed, so Traefik sent half of all requests
-# to a dead port (alternating 502/200) for 15 minutes.
-# Readiness for the reverse proxy: Traefik (docker provider) only routes to
-# containers whose health is "healthy", so a new instance gets no traffic until
-# it answers and an instance that received SIGTERM (503 from /health/ready)
-# is dropped within interval*retries, while its socket is still open. Coolify's
-# rolling update also waits on this before stopping the old container. The
-# app is up in ~3 s; start-period covers slow disks. curl is installed above
-# for this: when the Coolify health check is enabled it replaces this
-# HEALTHCHECK with its own curl/wget command, and an image without either
-# reports unhealthy forever and every deploy rolls back (2026-08-25).
-HEALTHCHECK --interval=5s --timeout=3s --start-period=30s --retries=2 \
-  CMD curl -sf http://127.0.0.1:8000/health/ready > /dev/null || exit 1
+HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --retries=3 \
+  CMD curl -sf http://127.0.0.1:8000/health > /dev/null || exit 1
 
-CMD ["uvicorn", "silentshorts.api.app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*", "--timeout-graceful-shutdown", "15"]
+# --timeout-graceful-shutdown bounds how long a stop waits for open downloads.
+CMD ["uvicorn", "silentshorts.api.app:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "15"]

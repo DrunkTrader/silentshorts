@@ -77,7 +77,6 @@ def test_missing_optional_keys_do_not_fail_the_exit_code(monkeypatch, capsys):
     assert doctor.main([]) == 0
     rows = _rows()
     assert rows["twitch keys"]["status"] == "skip"
-    assert rows["upload-post key"]["status"] == "skip"
 
 
 def test_feature_table_follows_the_environment(monkeypatch):

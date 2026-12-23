@@ -82,33 +82,3 @@ def test_valid_upload_listed_and_path_traversal_name_stripped(lib, mp4):
 def test_duration_cap(lib, mp4, monkeypatch):
     monkeypatch.setattr(app_module, "SLOT_UPLOAD_MAX_SECONDS", 0.2)
     assert _post("a.mp4", open(mp4, "rb").read()).status_code == 413
-
-
-@needs_ffmpeg
-def test_list_and_delete_are_scoped_by_owner(lib, mp4, monkeypatch):
-    """Owners resolve to their own directory: B sees nothing of A and gets 404."""
-    owner = {"id": "11111111-aaaa"}
-
-    async def fake_owner(request):
-        return owner["id"]
-    monkeypatch.setattr(app_module, "_owner_id", fake_owner)
-    item = _post("a.mp4", open(mp4, "rb").read()).json()
-    owner["id"] = "22222222-bbbb"
-    assert _call("GET", "/api/slot-uploads").json()["items"] == []
-    assert _call("DELETE", f"/api/slot-uploads/{item['id']}").status_code == 404
-    owner["id"] = "11111111-aaaa"
-    assert len(_call("GET", "/api/slot-uploads").json()["items"]) == 1
-    assert _call("DELETE", f"/api/slot-uploads/{item['id']}").status_code == 200
-    assert _call("GET", "/api/slot-uploads").json()["items"] == []
-    assert _call("DELETE", "/api/slot-uploads/not-an-id").status_code == 404
-
-
-def test_account_purge_removes_the_library(lib):
-    for base, rel in (("uploads", "slot_library/u-1"), ("thumbs", "slot_u-1"),
-                      ("uploads", "slot_library/u-2")):
-        os.makedirs(lib / base / rel)
-        (lib / base / rel / "f").write_text("x")
-    app_module._purge_local_jobs_for_user("u-1")
-    assert not (lib / "uploads/slot_library/u-1").exists()
-    assert not (lib / "thumbs/slot_u-1").exists()
-    assert (lib / "uploads/slot_library/u-2/f").exists()

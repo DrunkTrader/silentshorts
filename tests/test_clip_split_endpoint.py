@@ -1,4 +1,4 @@
-"""/api/clip/split: guards, lock, recipe, layout sidecar, wm_ copy. The render
+"""/api/clip/split: guards, lock, recipe, layout sidecar. The render
 is stubbed at slot_split.perform_split; the upload library is real files."""
 import asyncio
 import json
@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 app_module = pytest.importorskip("silentshorts.api.app")
+slot_split_routes = pytest.importorskip("silentshorts.api.routes.slot_split")
 from silentshorts.layouts import layout_ranges  # noqa: E402
 from silentshorts.layouts import slot_library  # noqa: E402
 from silentshorts.layouts import slot_split  # noqa: E402
@@ -42,8 +43,8 @@ def env(tmp_path, monkeypatch):
         "output_format": "auto"}))
     (job_dir / "m_clip_1.mp4").write_bytes(b"canonical")
     (job_dir / "src.mp4").write_bytes(b"source")
-    app_module.jobs[JOB_ID] = {"status": "completed", "logs": [], "user_id": None,
-                               "result": {"clips": [dict(clip)]}, "watermark": False}
+    app_module.jobs[JOB_ID] = {"status": "completed", "logs": [],
+                               "result": {"clips": [dict(clip)]}}
     vdir = up / "slot_library" / "local"
     vdir.mkdir(parents=True)
     src = tmp_path / "up.mp4"
@@ -97,16 +98,16 @@ def test_renders_records_recipe_and_layout_ranges(env, fake_split):
 
 def test_uses_the_per_job_rerender_lock(env, fake_split):
     seen = []
-    real = app_module._split_locked
+    real = slot_split_routes._split_locked
 
     async def spy(*a, **k):
         seen.append(app_module._rerender_locks[JOB_ID].locked())
         return await real(*a, **k)
-    app_module._split_locked = spy
+    slot_split_routes._split_locked = spy
     try:
         assert _post(_body(env)).status_code == 200
     finally:
-        app_module._split_locked = real
+        slot_split_routes._split_locked = real
     assert seen == [True]
 
 
@@ -140,21 +141,3 @@ def test_gone_source_and_wrong_format(env, fake_split):
     meta["output_format"] = "square"
     env["meta"].write_text(json.dumps(meta))
     assert _post(_body(env)).status_code == 400
-
-
-def test_free_plan_serves_wm_copy_only(env, fake_split, monkeypatch):
-    """The served name is what _deliver returns; the canonical stays clean.
-    Cloud flag is off in tests, so _deliver itself is stubbed to mark."""
-    delivered = []
-
-    async def deliver(request, job_id, filename):
-        delivered.append(filename)
-        return f"wm_{filename}"
-    monkeypatch.setattr(app_module, "_deliver", deliver)
-    r = _post(_body(env))
-    assert r.json()["new_video_url"].rsplit("/", 1)[1].startswith("wm_")
-    # only the derived file goes through _deliver, never the canonical clip
-    assert delivered == ["recut_1_aaaaaa_m_clip_1.mp4"]
-    assert not (env["job_dir"] / "wm_m_clip_1.mp4").exists()
-    assert (env["job_dir"] / "m_clip_1.mp4").read_bytes() == b"canonical"
-    assert layout_ranges.read(str(env["job_dir"] / "recut_1_aaaaaa_m_clip_1.mp4"))

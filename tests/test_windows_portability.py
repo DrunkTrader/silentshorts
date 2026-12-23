@@ -26,20 +26,6 @@ def test_job_encode_env_skips_fcntl_slots_on_windows(monkeypatch):
     assert "NVENC_SLOTS" not in app._job_encode_env({"A": "1"})
 
 
-def test_drain_handler_tolerates_loops_without_signal_support(monkeypatch):
-    from silentshorts.api import app
-
-    async def run():
-        loop = asyncio.get_running_loop()
-
-        def boom(*a, **kw):
-            raise NotImplementedError
-        monkeypatch.setattr(loop, "add_signal_handler", boom)
-        app._install_drain_signal_handler()
-
-    asyncio.run(run())
-
-
 def test_gpu_probes_return_none_without_nvidia_smi(monkeypatch):
     from silentshorts.api import app
     monkeypatch.setattr(subprocess, "run", _no_nvidia_smi)

@@ -7,8 +7,6 @@ import pytest
 from silentshorts.pipeline import ssrf_guard
 from silentshorts.selection import channel_signal as cs
 
-pytest.importorskip("silentshorts.cloud.metering")   # the route plan lives there
-
 
 @pytest.mark.parametrize("url, expected", [
     ("https://www.youtube.com/@SomeGamer", "https://www.youtube.com/@SomeGamer/shorts"),

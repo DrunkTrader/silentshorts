@@ -251,7 +251,7 @@ def _intermediate_nvenc_args():
 def finished_before_crash(result, outputs):
     """True when ffmpeg died on a signal AFTER finishing every output.
 
-    The multi-output passes (hook, captions, the wm_ copy) sometimes segfault
+    The multi-output passes (hook, captions) sometimes segfault
     while tearing down, after the last trailer is written: each output's final
     stats line ("muxing overhead", printed once its trailer and faststart
     rewrite are done) is already on stderr and the files are complete, byte

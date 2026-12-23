@@ -11,21 +11,14 @@ like errors but are not, and when to stop and ask the user.
 
 ## Setup
 
-Create an API key (`osk_...`) in your account page at
-[drunktrader.dev](https://www.drunktrader.dev/) and give it to the agent the way
-that host stores credentials (`SILENTSHORTS_API_KEY` where an env var is the
-convention). The hosted free tier includes 20 minutes of source video per month
-with a watermark; paid plans start at $12/month without one. SilentShorts is also
-MIT-licensed and self-hostable, which needs a GPU machine, your own Google
-Gemini key, and your own [Upload-Post](https://www.upload-post.com/) account for
-the publishing steps.
+Start SilentShorts (see the repository README). It has no login and listens on
+`http://localhost:8000`.
 
 If the host speaks MCP, add the server too so the agent gets typed tools instead
 of raw HTTP:
 
 ```bash
-claude mcp add --transport http silentshorts https://mcp.drunktrader.dev/mcp \
-  --header "Authorization: Bearer osk_..."
+claude mcp add --transport http silentshorts http://localhost:8000/mcp
 ```
 
 The skill works either way: with MCP it calls the tools, without it it calls the
@@ -51,5 +44,5 @@ runs a security scan first.
 ## Related
 
 - `cli/` is the same API as a zero-dependency CLI: `uvx silentshorts process <url> --wait`.
-- [drunktrader.dev/mcp](https://www.drunktrader.dev/mcp) documents the MCP server,
-  and [api.drunktrader.dev/docs](https://api.drunktrader.dev/docs) the full API.
+- `docs/architecture/agent-access.md` documents the MCP server, and
+  `http://localhost:8000/docs` the full API.

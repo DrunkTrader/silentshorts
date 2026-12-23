@@ -154,8 +154,7 @@ def _is_youtube(url):
 
 def _free_routes(direct_first, statics):
     """Direct, then the static pool (``None`` = no proxy). Never the paid per-GB
-    proxy: a long replay is thousands of requests whose bytes nothing records in
-    the ledger, and the pipeline child may not import ``cloud`` (server secrets)."""
+    proxy: a long replay is thousands of requests."""
     return ([None] if direct_first or not statics else []) + list(statics)
 
 
@@ -197,7 +196,7 @@ def fetch_live_chat(url, workdir) -> List[dict]:
         proxies = _free_routes(os.environ.get("DIRECT_FIRST", "").strip() == "1", statics)
 
         if os.environ.get("YOUTUBE_COOKIES"):
-            # The system temp dir, like the metering probe: never a job dir that gets served.
+            # The system temp dir: never a job dir that gets served.
             fd, ck_path = tempfile.mkstemp(prefix="chat_ck_", suffix=".txt")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(os.environ["YOUTUBE_COOKIES"])

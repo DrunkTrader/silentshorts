@@ -31,7 +31,6 @@ def disk(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "UPLOAD_DIR", str(up))
     monkeypatch.setattr(app_module, "THUMBNAILS_DIR", str(out / "thumbnails"))
     monkeypatch.setattr(app_module, "JOB_RETENTION_SECONDS", 86400)
-    monkeypatch.setattr(app_module, "BILLING_ENABLED", False)
     monkeypatch.setattr(app_module, "_running_jobs", set())
     monkeypatch.setattr(app_module, "jobs", {})
     return out
@@ -111,27 +110,8 @@ class TestKeepApi:
         assert r.status_code == 404
         assert _req("DELETE", "/api/jobs/nope/clips/0/keep").status_code == 404
 
-    def test_cloud_is_404(self, disk, monkeypatch):
-        d = _job(disk)
-        monkeypatch.setattr(app_module, "BILLING_ENABLED", True)
-        url = f"/api/jobs/{JOB}/clips/0/keep"
-        assert _req("POST", url, json={"until": _later(days=1).isoformat()}).status_code == 404
-        assert _req("DELETE", url).status_code == 404
-        assert not (d / ".keep.json").exists()
-
-    def test_owner_check_refuses(self, disk, monkeypatch):
-        d = _job(disk)
-
-        async def refuse(request, record):
-            raise app_module.HTTPException(status_code=404, detail="Not found")
-        monkeypatch.setattr(app_module, "_assert_job_owner", refuse)
-        url = f"/api/jobs/{JOB}/clips/0/keep"
-        assert _req("POST", url, json={"until": _later(days=1).isoformat()}).status_code == 404
-        assert _req("DELETE", url).status_code == 404
-        assert not (d / ".keep.json").exists()
-
     def test_sidecar_is_never_served(self):
-        assert not app_module._media_guard(f"{JOB}/.keep.json")
+        assert not app_module.is_servable(f"{JOB}/.keep.json")
 
 
 # --- cleanup -------------------------------------------------------------
@@ -149,7 +129,7 @@ class TestPrune:
         _keep(d, 1, datetime.fromtimestamp(now + 86400, timezone.utc))
         app_module._sweep_expired_job_dirs(now)
         left = sorted(os.listdir(d))
-        assert left == sorted([".keep.json", ".owner", "base_metadata.json", KEPT_FILE])
+        assert left == sorted([".keep.json", "base_metadata.json", KEPT_FILE])
         app_module._sweep_expired_job_dirs(now + 60)  # idempotent
         assert sorted(os.listdir(d)) == left
         assert os.path.getmtime(d) < now - 86400  # pruning did not reset the clock
@@ -221,5 +201,5 @@ class TestPrune:
         _keep(d, 1, _later(days=1))
         monkeypatch.setattr(app_module, "OUTPUT_MAX_GB", 1 / 1024 ** 3)  # 1 byte
         app_module._enforce_output_size_cap()
-        assert sorted(os.listdir(d)) == sorted([".keep.json", ".owner", "base_metadata.json", KEPT_FILE])
+        assert sorted(os.listdir(d)) == sorted([".keep.json", "base_metadata.json", KEPT_FILE])
         assert not other.exists()

@@ -18,18 +18,17 @@ own try/except.
 | `speaker_filter` | off | Drops game-character lines from captions |
 | `hinglish` | on | Roman-letter Hindi captions |
 | `upload_gate` | on | Score floor and daily cap on auto upload |
-| `youtube_upload`, `social_post` | on | Upload to YouTube, post via Upload-Post |
-| `dubbing`, `hook_overlay`, `thumbnails` | on | ElevenLabs dubbing, hook overlay, thumbnails |
-| `s3_backup`, `telegram` | on | S3/R2 backup, Telegram intake bot |
-| `autopilot`, `lifecycle_emails` | on | Also off with `AUTOPILOT_DISABLED`, `LIFECYCLE_EMAILS_DISABLED` |
+| `youtube_upload` | on | Upload to YouTube |
+| `dubbing`, `hook_overlay` | on | ElevenLabs dubbing, hook overlay |
+| `s3_backup`, `telegram` | on | S3 backup, Telegram intake bot |
 | `youtube_url` | on | Accept YouTube links; also off with `DISABLE_YOUTUBE_URL` |
-| `live_obs`, `byok_web` | off | Live OBS replay-buffer watcher; per-request user keys in Cloud mode |
+| `live_obs` | off | Live OBS replay-buffer watcher |
 
 Switch them with the environment, strongest first:
 
 1. `FEATURE_<NAME>=1` or `=0` (for example `FEATURE_DUBBING=0`) decides alone.
 2. `DISABLED_FEATURES=shout_signal,chat_signal` turns those off.
-3. The legacy variables above turn their feature off.
+3. `DISABLE_YOUTUBE_URL=1` turns YouTube links off.
 4. `ENABLED_FEATURES=live_obs` turns on features that default to off.
 
 ## Doctor

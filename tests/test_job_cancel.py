@@ -1,5 +1,5 @@
 """POST /api/jobs/{id}/cancel and GET /api/jobs/active (a user cancelling a
-job; tests/test_cancellation.py is about Cloud subscriptions)."""
+job)."""
 import asyncio
 import io
 import json
@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 app_module = pytest.importorskip("silentshorts.api.app")
+jobs_routes = pytest.importorskip("silentshorts.api.routes.jobs")
 
 
 def _done_id(status):
@@ -26,48 +27,30 @@ def env(tmp_path, monkeypatch):
     root = tmp_path / "output"
     root.mkdir()
     monkeypatch.setattr(app_module, "OUTPUT_DIR", str(root))
-    monkeypatch.setattr(app_module, "_draining", False)
     monkeypatch.setattr(app_module, "_stopping", False)
     monkeypatch.setattr(app_module, "_running_jobs", set())
+    monkeypatch.setattr(app_module, "_gpu_free_mb", lambda: None)   # never wait for a real nvidia-smi
     monkeypatch.setattr(app_module, "_admitting", set())
     monkeypatch.setattr(app_module, "_job_processes", {})
     monkeypatch.setattr(app_module, "jobs", {})
-    monkeypatch.setattr(app_module, "job_queue", asyncio.PriorityQueue())
-    calls = {"released": [], "committed": [], "webhooks": [], "enqueued": []}
-
-    async def release(rid):
-        calls["released"].append(rid)
-
-    async def commit(rid):
-        calls["committed"].append(rid)
-    # The real _settle_reservation, on a fake Cloud metering.
-    monkeypatch.setattr(app_module, "cloud", types.SimpleNamespace(
-        metering=types.SimpleNamespace(release_reservation=release, commit_reservation=commit)))
+    monkeypatch.setattr(app_module, "job_queue", asyncio.Queue())
+    calls = {"webhooks": [], "enqueued": []}
 
     async def webhook(job_id):
         calls["webhooks"].append(job_id)
     monkeypatch.setattr(app_module, "_notify_job_webhook", webhook)
-    for name in ("_archive_managed_job", "_record_job_alert", "_track_proxy_usage",
-                 "_notify_clips_ready", "_notify_clip_activity"):
-        async def _noop(*a, **k):
-            return None
-        monkeypatch.setattr(app_module, name, _noop)
-
-    async def _noop2(*a, **k):
-        return None
-    monkeypatch.setattr(app_module, "_autopilot_job_finished", _noop2)
     monkeypatch.setattr(app_module, "_enqueue_job",
-                        lambda job_id, priority=2: calls["enqueued"].append(job_id))
+                        lambda job_id: calls["enqueued"].append(job_id))
     return root, calls
 
 
-def _job(root, job_id, status="queued", user_id=None, url="https://youtu.be/abc"):
+def _job(root, job_id, status="queued", url="https://youtu.be/abc"):
     d = root / job_id
     d.mkdir()
-    (d / app_module._RESUME_FILE).write_text(json.dumps({"cmd": ["x"], "priority": 2}))
+    (d / app_module._RESUME_FILE).write_text(json.dumps({"cmd": ["x"]}))
     job = {"status": status, "logs": app_module._TimedLog([f"Job {job_id} queued."]),
            "cmd": ["python", "-u", "main.py", "-u", url, "-o", str(d)], "env": {},
-           "output_dir": str(d), "user_id": user_id, "reservation_id": f"res-{job_id}"}
+           "output_dir": str(d)}
     app_module.jobs[job_id] = job
     return d, job
 
@@ -82,19 +65,9 @@ def _call(method, path):
     return asyncio.run(_req(method, path))
 
 
-def _billing(monkeypatch, caller):
-    monkeypatch.setattr(app_module, "BILLING_ENABLED", True)
-
-    async def user(request):
-        return types.SimpleNamespace(id=caller["id"]) if caller["id"] else None
-    monkeypatch.setattr(app_module, "_user_from_request", user)
-
-
 # --- queued -----------------------------------------------------------------
-def test_queued_job_is_cancelled_released_and_never_started(env, monkeypatch):
+def test_queued_job_is_cancelled_and_never_started(env, monkeypatch):
     root, calls = env
-    monkeypatch.setattr(app_module, "BILLING_ENABLED", True)
-    monkeypatch.setattr(app_module, "_assert_job_owner", _no_owner_check)
     d, job = _job(root, "5a1f0c3e-0000-4000-8000-000000000021")
     started = []
 
@@ -104,7 +77,7 @@ def test_queued_job_is_cancelled_released_and_never_started(env, monkeypatch):
     monkeypatch.setattr(app_module, "run_job_wrapper", spy_wrapper)
 
     async def go():
-        app_module.job_queue.put_nowait((2, 0, "5a1f0c3e-0000-4000-8000-000000000021"))
+        app_module.job_queue.put_nowait("5a1f0c3e-0000-4000-8000-000000000021")
         r = await _req("POST", "/api/jobs/5a1f0c3e-0000-4000-8000-000000000021/cancel")
         assert r.status_code == 200 and r.json() == {"job_id": "5a1f0c3e-0000-4000-8000-000000000021", "status": "cancelled"}
         worker = asyncio.create_task(app_module.process_queue())
@@ -114,15 +87,10 @@ def test_queued_job_is_cancelled_released_and_never_started(env, monkeypatch):
     asyncio.run(go())
     assert started == []
     assert app_module.job_queue.qsize() == 0
-    assert job["status"] == "cancelled" and app_module.CANCEL_MESSAGE in list(job["logs"])
+    assert job["status"] == "cancelled" and jobs_routes.CANCEL_MESSAGE in list(job["logs"])
     assert not (d / app_module._RESUME_FILE).exists()
     assert (d / app_module._CANCELLED_FILE).exists()
-    assert calls["released"] == ["res-5a1f0c3e-0000-4000-8000-000000000021"] and calls["committed"] == []
     assert calls["webhooks"] == ["5a1f0c3e-0000-4000-8000-000000000021"]
-
-
-async def _no_owner_check(request, record):
-    return None
 
 
 def test_cancel_while_waiting_for_a_slot_never_starts(env, monkeypatch):
@@ -139,13 +107,13 @@ def test_cancel_while_waiting_for_a_slot_never_starts(env, monkeypatch):
         sem = asyncio.Semaphore(1)
         await sem.acquire()   # every slot busy
         monkeypatch.setattr(app_module, "concurrency_semaphore", sem)
-        app_module.job_queue.put_nowait((2, 0, "5a1f0c3e-0000-4000-8000-000000000022"))
+        app_module.job_queue.put_nowait("5a1f0c3e-0000-4000-8000-000000000022")
         worker = asyncio.create_task(app_module.process_queue())
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0.05)
         assert "5a1f0c3e-0000-4000-8000-000000000022" in app_module._admitting
         assert (await _req("POST", "/api/jobs/5a1f0c3e-0000-4000-8000-000000000022/cancel")).status_code == 200
         sem.release()
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.1)
         worker.cancel()
         assert sem.locked() is False   # the slot was handed back
     asyncio.run(go())
@@ -167,10 +135,8 @@ class FakePopen:
         self.returncode = -9
 
 
-def test_running_job_process_is_killed_and_job_settled(env, monkeypatch):
+def test_running_job_process_is_killed(env, monkeypatch):
     root, calls = env
-    monkeypatch.setattr(app_module, "BILLING_ENABLED", True)
-    monkeypatch.setattr(app_module, "_assert_job_owner", _no_owner_check)
     monkeypatch.setattr(app_module.subprocess, "Popen", FakePopen)
     killed = []
 
@@ -184,7 +150,7 @@ def test_running_job_process_is_killed_and_job_settled(env, monkeypatch):
         sem = asyncio.Semaphore(1)
         await sem.acquire()
         monkeypatch.setattr(app_module, "concurrency_semaphore", sem)
-        app_module.job_queue.put_nowait((2, 0, "5a1f0c3e-0000-4000-8000-000000000023"))
+        app_module.job_queue.put_nowait("5a1f0c3e-0000-4000-8000-000000000023")
         await app_module.job_queue.get()
         wrapper = asyncio.create_task(app_module.run_job_wrapper("5a1f0c3e-0000-4000-8000-000000000023"))
         for _ in range(100):
@@ -201,7 +167,6 @@ def test_running_job_process_is_killed_and_job_settled(env, monkeypatch):
     assert job["status"] == "cancelled"   # not "failed" from exit code -9
     assert calls["enqueued"] == []        # so no auto-retry
     assert not (d / app_module._RESUME_FILE).exists()
-    assert calls["released"] == ["res-5a1f0c3e-0000-4000-8000-000000000023"] and calls["committed"] == []
     assert "5a1f0c3e-0000-4000-8000-000000000023" not in app_module._job_processes
 
 
@@ -255,18 +220,6 @@ def test_unknown_404_and_finished_409(env):
         assert job["status"] == st
 
 
-def test_non_owner_is_refused(env, monkeypatch):
-    root, calls = env
-    caller = {"id": "user-b"}
-    _billing(monkeypatch, caller)
-    d, job = _job(root, "5a1f0c3e-0000-4000-8000-000000000024", user_id="user-a")
-    assert _call("POST", "/api/jobs/5a1f0c3e-0000-4000-8000-000000000024/cancel").status_code == 404
-    assert job["status"] == "queued" and (d / app_module._RESUME_FILE).exists()
-    assert calls["released"] == []
-    caller["id"] = "user-a"
-    assert _call("POST", "/api/jobs/5a1f0c3e-0000-4000-8000-000000000024/cancel").status_code == 200
-
-
 # --- the drain path is unchanged -----------------------------------------------
 def _wrap(monkeypatch, job_id, final_status, raise_cancel=False, cancel=False):
     async def fake_run_job(jid, job):
@@ -290,11 +243,11 @@ def _wrap(monkeypatch, job_id, final_status, raise_cancel=False, cancel=False):
     asyncio.run(go())
 
 
-def test_drain_cancel_still_keeps_the_manifest(env, monkeypatch):
+def test_shutdown_keeps_the_manifest(env, monkeypatch):
     root, calls = env
     d, job = _job(root, "dr1", status="processing")
     _wrap(monkeypatch, "dr1", "processing", raise_cancel=True)
-    assert (d / app_module._RESUME_FILE).exists() and calls["released"] == []
+    assert (d / app_module._RESUME_FILE).exists()
     monkeypatch.setattr(app_module, "_stopping", True)
     d2, _ = _job(root, "dr2", status="processing")
     _wrap(monkeypatch, "dr2", "failed")
@@ -303,12 +256,10 @@ def test_drain_cancel_still_keeps_the_manifest(env, monkeypatch):
 
 def test_user_cancel_during_shutdown_is_still_final(env, monkeypatch):
     root, calls = env
-    monkeypatch.setattr(app_module, "BILLING_ENABLED", True)
     monkeypatch.setattr(app_module, "_stopping", True)
     d, _ = _job(root, "dr3", status="processing")
     _wrap(monkeypatch, "dr3", "cancelled", cancel=True)
     assert not (d / app_module._RESUME_FILE).exists()
-    assert calls["released"] == ["res-dr3"]
 
 
 def test_recovered_cancelled_job_stays_cancelled(env):
@@ -328,25 +279,10 @@ def test_active_lists_queued_and_processing_with_position(env, monkeypatch):
     app_module.jobs["a1"]["started_at"] = 123.0
     _job(root, "a2", url="https://youtu.be/two")
     _job(root, "a3", status="completed")
-    app_module.job_queue.put_nowait((2, 0, "a2"))
+    app_module.job_queue.put_nowait("a2")
     out = _call("GET", "/api/jobs/active").json()["jobs"]
     by_id = {j["job_id"]: j for j in out}
     assert set(by_id) == {"a1", "a2"}
     assert by_id["a1"]["status"] == "processing" and by_id["a1"]["started_at"] == 123.0
     assert by_id["a2"]["position"] == 1 and by_id["a2"]["source"] == "https://youtu.be/two"
     assert by_id["a1"]["stage"] == "Job a1 queued."
-
-
-def test_active_is_scoped_to_the_caller_in_cloud(env, monkeypatch):
-    root, _ = env
-    caller = {"id": "user-a"}
-    _billing(monkeypatch, caller)
-
-    async def owner(request):
-        return caller["id"]
-    monkeypatch.setattr(app_module, "_owner_id", owner)
-    _job(root, "mine", user_id="user-a")
-    _job(root, "theirs", user_id="user-b")
-    assert [j["job_id"] for j in _call("GET", "/api/jobs/active").json()["jobs"]] == ["mine"]
-    caller["id"] = None
-    assert _call("GET", "/api/jobs/active").status_code == 401

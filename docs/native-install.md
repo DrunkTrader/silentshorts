@@ -23,8 +23,17 @@ dashboard directly on Linux (including aarch64) and on Windows.
    0.10.14`, `faster-whisper`, `ultralytics` all have aarch64 wheels) and
    `pip check` is clean.
 3. Dashboard (Node 20 or newer): `cd dashboard && npm ci`.
-4. Run: `uvicorn silentshorts.api.app:app --host 127.0.0.1 --port 8000` (from the repo root), then in another shell
-   `cd dashboard && VITE_PROXY_TARGET=http://localhost:8000 npm run dev`.
+   Tweet Card layout: `cd remotion && npm ci`. The first card also downloads a
+   headless Chrome (about 100 MB). Keep Node on the `PATH` of the API process.
+4. Build the page once: `cd dashboard && npm run build`.
+5. Run from the repo root: `uvicorn silentshorts.api.app:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 15`,
+   then open `http://localhost:8000`. The API serves the page too.
+
+On a server, reach it from your laptop with
+`ssh -N -L 8000:localhost:8000 <server>` and open the same address.
+
+To work on the dashboard itself, run
+`cd dashboard && VITE_PROXY_TARGET=http://localhost:8000 npm run dev` instead.
 
 `bin/ffmpeg` (the NVENC thread/slot cap) is only put on `PATH` inside the
 Docker image; native runs use the system `ffmpeg` as is.
@@ -54,7 +63,9 @@ The test suite runs on `windows-latest` in CI.
 
 ## Sizing for small machines (2 cores, no GPU)
 
-Set `MAX_CONCURRENT_JOBS=1` and `WHISPER_MODEL=small` or `base`.
+Set `MAX_CONCURRENT_JOBS=1` and `WHISPER_MODEL=small` or `base`. A local LLM and
+the Tweet Card's Chrome need memory at the same time as the job: with 12 GB or
+less and no swap, let Ollama unload the model when idle (its default).
 
 ## Voice activity detection
 

@@ -4,9 +4,8 @@ import {
     AlertCircle, Undo2, Redo2, ChevronsRight, ChevronsLeft,
     PanelLeft, PanelLeftClose, Film, Keyboard,
 } from 'lucide-react';
-import { getApiUrl, withParam } from '../config';
-import { apiFetch, apiJson, QuotaError, openQuotaWall } from '../lib/api';
-import { useAuth } from '../contexts/AuthContext';
+import { getApiUrl } from '../config';
+import { apiFetch, apiJson } from '../lib/api';
 import { useShortcuts, useDialog } from '../lib/shortcuts';
 import ShortcutHelp from './ShortcutHelp';
 import WaveformPicker from './WaveformPicker';
@@ -99,7 +98,6 @@ function editorReducer(state, action) {
 }
 
 export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRerendered }) {
-    const { refreshMe } = useAuth();
     const [edl, setEdl] = useState(null);
     const [loadError, setLoadError] = useState(null);
     const [state, dispatch] = useReducer(editorReducer, { segments: [], selected: 0, past: [], future: [], pendingBase: null });
@@ -836,17 +834,10 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
             setRenderedFraming(data.framing || 'auto');
             setFraming(data.framing || 'auto');
             dispatch({ type: 'init', segments: data.recipe.segments.map((s) => ({ ...s })) });
-            setPreviewUrl(withParam(getApiUrl(data.new_video_url), 't', Date.now()));
+            setPreviewUrl(`${getApiUrl(data.new_video_url)}?t=${Date.now()}`);
             onRerendered?.(clipIndex, data);
-            refreshMe();
         } catch (e) {
-            if (e instanceof QuotaError) {
-                refreshMe();
-                setRenderError(`not enough minutes left (needs ${e.minutesRequired ?? '?'}, ${e.minutesRemaining ?? 0} remaining)`);
-                openQuotaWall(e, 'clip_editor');
-            } else {
-                setRenderError(e.message || 're-render failed');
-            }
+            setRenderError(e.message || 're-render failed');
         } finally {
             setRendering(false);
         }
@@ -1140,10 +1131,7 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
                 <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                     <div className="text-right hidden sm:block">
                         <p className="readout">DURATION · {fmt(total)}</p>
-                        <p className="readout mt-1">
-                            {needsSourcePath ? 'PATH · FULL RE-FRAME' : 'PATH · FAST RECUT'}
-                            {edl.rerender_minutes > 0 && ` · ≈${Math.max(1, Math.ceil(total / 60))} MIN`}
-                        </p>
+                        <p className="readout mt-1">{needsSourcePath ? 'PATH · FULL RE-FRAME' : 'PATH · FAST RECUT'}</p>
                     </div>
                     {sourceAvailable && (
                         <button
@@ -1192,14 +1180,14 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
 
                 {/* ---- column 1 · source ---- */}
                 {sourceOpen && (
-                    <div className="flex-1 min-w-0 flex flex-col min-h-0 gap-2"
+                    <div className="shrink-0 xl:shrink xl:flex-1 min-w-0 flex flex-col xl:min-h-0 gap-2"
                          onPointerDownCapture={() => { monRef.current = 'source'; }}
                          onFocusCapture={() => { monRef.current = 'source'; }}>
                         <p className="eyebrow shrink-0">Source</p>
                         {/* The black hugs the picture instead of the column: a wide
                             box around a short 16:9 frame is exactly the dead space
                             this layout set out to remove. */}
-                        <div className="flex-1 min-h-0 min-w-0 flex items-center justify-center">
+                        <div className="h-[38vh] xl:h-auto xl:flex-1 min-h-0 min-w-0 flex items-center justify-center">
                             <video
                                 ref={sourceRef}
                                 src={getApiUrl(edl.source.url)}
@@ -1361,7 +1349,7 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
                 <div
                     onPointerDownCapture={() => { monRef.current = 'program'; }}
                     onFocusCapture={() => { monRef.current = 'program'; }}
-                    className={`flex flex-col min-h-0 gap-2 ${sourceOpen ? 'xl:w-[26rem] 2xl:w-[30rem] xl:shrink-0' : 'flex-1'}`}>
+                    className={`shrink-0 flex flex-col xl:min-h-0 gap-2 ${sourceOpen ? 'xl:w-[26rem] 2xl:w-[30rem]' : 'xl:shrink xl:flex-1'}`}>
                     <div className="flex items-center justify-between gap-2 shrink-0">
                         <p className="eyebrow">Program</p>
                         {dirty && (
@@ -1372,7 +1360,7 @@ export default function ClipEditor({ jobId, clipIndex, clipTitle, onClose, onRer
                             </span>
                         )}
                     </div>
-                    <div className="flex-1 min-h-0 flex items-center justify-center">
+                    <div className="h-[45vh] xl:h-auto xl:flex-1 min-h-0 flex items-center justify-center">
                         <div className="h-full max-h-full aspect-[9/16] bg-black rounded-card border border-rule overflow-hidden">
                             <video
                                 ref={videoRef}

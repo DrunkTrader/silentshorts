@@ -84,7 +84,7 @@ class TestToolWiring:
         async def fake(name, args):
             return {"clips": [{"index": 0}]}, False  # even with clips in result
 
-        resp = _run(_req("tools/call", {"name": "get_quota", "arguments": {}}), fake)
+        resp = _run(_req("tools/call", {"name": "get_job_status", "arguments": {}}), fake)
         assert len(resp["result"]["content"]) == 1
 
     def test_failed_list_clips_embeds_nothing(self):

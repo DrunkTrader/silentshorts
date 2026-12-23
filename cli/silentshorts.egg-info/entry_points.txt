@@ -1,2 +1,0 @@
-[console_scripts]
-silentshorts = silentshorts_cli:main

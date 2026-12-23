@@ -7,18 +7,12 @@ plus notifications, and owning those ~200 lines beats carrying the full SDK as
 a dependency for them.
 
 Tools don't reimplement anything: each one is an in-process HTTP call back into
-this same app (httpx ASGITransport) with the caller's auth headers forwarded.
-Cloud mode therefore meters, gates and scopes agent calls exactly like
-dashboard calls — an ``osk_`` API key IS the user (see cloud/api_keys.py).
-Self-host keeps its BYOK semantics: no key required, ``X-Gemini-Key`` /
-env fallbacks apply unchanged.
+this same app (httpx ASGITransport). No key is required; ``X-Gemini-Key`` and
+the env fallbacks apply as for the dashboard.
 
 Connect with any MCP client, e.g.:
-    claude mcp add --transport http silentshorts https://mcp.drunktrader.dev/mcp \
-        --header "Authorization: Bearer osk_..."
 
-(mcp.drunktrader.dev is a domain alias of the API app; api.drunktrader.dev/mcp
-serves the identical endpoint.)
+    claude mcp add --transport http silentshorts http://localhost:8000/mcp
 """
 import json
 import os
@@ -41,22 +35,18 @@ SERVER_INFO = {"name": "silentshorts", "title": "SilentShorts", "version": "1.0.
 INSTRUCTIONS = (
     "SilentShorts turns long videos (YouTube URLs or direct video files) into "
     "short vertical clips. process_video takes the video URL as the user gave "
-    "it; SilentShorts downloads, transcribes and analyses the video on its own "
-    "servers, so the video does not need to be opened or transcribed first. "
+    "it; SilentShorts downloads, transcribes and analyses the video itself, "
+    "so the video does not need to be opened or transcribed first. "
     "Typical flow: process_video, then get_job_status until the job is "
     "'completed' (a job takes a few minutes; checking every 30-60 seconds is "
     "enough, or pass webhook_url), then list_clips, and optionally "
-    "add_subtitles, recut_clip or publish_clip. get_quota shows the minutes "
-    "left. If a tool reports quota_exceeded or no_plan, it also returns an "
-    "upgrade_url the user can open to add minutes. Processing requires the "
+    "add_subtitles or recut_clip. Processing requires the "
     "user to own the video or hold the rights to it: confirm this with the "
-    "user, then pass confirm_rights=true. publish_clip posts only to the "
-    "accounts the user connected, and only when the user asks for it."
+    "user, then pass confirm_rights=true."
 )
 
-# Headers an MCP caller may use to authenticate / bring their own keys; they are
-# forwarded verbatim to the internal endpoints so every existing auth path works.
-_FORWARD_HEADERS = ("authorization", "x-api-key", "x-gemini-key", "x-upload-post-key")
+# The caller's own Gemini key, forwarded to the internal endpoints.
+_FORWARD_HEADERS = ("x-gemini-key",)
 
 _LOG_TAIL = 10  # status logs are for humans; agents only need the tail
 
@@ -208,16 +198,6 @@ TOOLS = [
         },
     },
     {
-        "name": "get_quota",
-        "title": "Get plan and remaining minutes",
-        "description": (
-            "The authenticated user's plan and remaining processing minutes. "
-            "Call before large jobs; process_video fails with quota_exceeded "
-            "when the balance is insufficient."
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
         "name": "add_subtitles",
         "title": "Burn styled captions onto a clip",
         "description": (
@@ -310,32 +290,6 @@ TOOLS = [
             "required": ["job_id", "clip_index", "segments"],
         },
     },
-    {
-        "name": "publish_clip",
-        "title": "Publish a clip to social platforms",
-        "description": (
-            "Post one clip to the user's connected accounts (TikTok lands as a "
-            "draft in the app; Instagram and YouTube publish directly). Requires "
-            "a connected social profile (cloud) or an Upload-Post key (self-host). "
-            "Optionally schedule with an ISO-8601 scheduled_date."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "job_id": {"type": "string"},
-                "clip_index": {"type": "integer"},
-                "platforms": {
-                    "type": "array",
-                    "items": {"type": "string", "enum": ["tiktok", "instagram", "youtube"]},
-                },
-                "title": {"type": "string"},
-                "description": {"type": "string"},
-                "scheduled_date": {"type": "string", "description": "ISO-8601; omit to post now."},
-                "timezone": {"type": "string"},
-            },
-            "required": ["job_id", "clip_index", "platforms"],
-        },
-    },
 ]
 
 # Behaviour hints hosts use to decide what needs the user's confirmation; the
@@ -347,11 +301,9 @@ _ANNOTATIONS = {
     "create_upload": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     "get_job_status": _READ,
     "list_clips": _READ,
-    "get_quota": _READ,
     "add_subtitles": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     # Replaces the clip's current render with the new cut.
     "recut_clip": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False},
-    "publish_clip": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
 }
 for _tool in TOOLS:
     _tool["annotations"] = {"title": _tool["title"], **_ANNOTATIONS[_tool["name"]]}
@@ -424,21 +376,8 @@ async def _tool_create_upload(client, args):
     return resp.json(), False
 
 
-async def _job_call(client, method, path, job_id, **kw):
-    # Cloud jobs leave local disk an hour after they finish (their clips live
-    # on in R2), so an agent coming back later gets 404 "Job not found". Bring
-    # the project back the way the dashboard reopens one, then retry once.
-    send = getattr(client, method.lower())
-    resp = await send(path, **kw)
-    if resp.status_code == 404:
-        restored = await client.post(f"/api/projects/{job_id}/restore")
-        if restored.status_code < 400:
-            resp = await send(path, **kw)
-    return resp
-
-
 async def _tool_get_job_status(client, args):
-    resp = await _job_call(client, "GET", f"/api/status/{args['job_id']}", args["job_id"])
+    resp = await client.get(f"/api/status/{args['job_id']}")
     if resp.status_code >= 400:
         return _api_error(resp), True
     data = resp.json()
@@ -460,26 +399,9 @@ def _source_segments(clip):
     return []
 
 
-def _media_secret() -> str:
-    if not _billing_enabled():
-        return ""
-    try:
-        from silentshorts.cloud.config import settings
-        return settings.jwt_secret or ""
-    except Exception:
-        return ""
-
-
 def _clip_url(base, rel):
-    """Absolute and, in cloud mode, signed (media_auth): the agent and whatever
-    it hands the link to (a downloader, Upload-Post) have no session."""
-    if not rel.startswith("/"):
-        return rel
-    secret = _media_secret()
-    if secret:
-        from silentshorts.api import media_auth
-        return media_auth.sign_absolute_url(base, rel, secret)
-    return f"{base}{rel}" if base else rel
+    """Absolute when PUBLIC_API_URL is set."""
+    return f"{base}{rel}" if base and rel.startswith("/") else rel
 
 
 def _with_download_url(data):
@@ -520,28 +442,6 @@ async def _tool_list_clips(client, args):
     return {"job_id": args["job_id"], "clips": out.get("clips") or []}, False
 
 
-async def _tool_get_quota(client, args):
-    resp = await client.get("/api/me")
-    # 401: anonymous. 404: self-host, where /api/me isn't even mounted (the
-    # cloud router only registers under BILLING_ENABLED). Neither is an error
-    # from the agent's point of view — there is simply no quota to report.
-    if resp.status_code in (401, 404):
-        return {"self_host_or_anonymous": True,
-                "note": "No authenticated cloud user; if this is a self-hosted "
-                        "instance there is no minute quota."}, False
-    if resp.status_code >= 400:
-        return _api_error(resp), True
-    data = resp.json()
-    out = {"plan": data.get("plan"), "entitled": data.get("entitled"),
-           "minutes": data.get("minutes"),
-           "upload_post_profile": data.get("upload_post_profile")}
-    if data.get("plan") in (None, "free") or not data.get("entitled"):
-        # The link an agent hands the user when the free minutes run short.
-        from silentshorts.cloud.config import settings
-        out["upgrade_url"] = f"{settings.frontend_url}/#/pricing?plan=starter&src=api"
-    return out, False
-
-
 async def _tool_add_subtitles(client, args):
     body = {"job_id": args["job_id"], "clip_index": args["clip_index"]}
     for k in ("preset", "style", "position", "font_size", "font_name", "font_color",
@@ -559,7 +459,7 @@ async def _tool_add_subtitles(client, args):
                                    CAPTION_PRESETS["default"])
         body["max_chars"] = line_budget(body.get("font_name", base["font_name"]),
                                         body.get("font_size", base["font_size"]))
-    resp = await _job_call(client, "POST", "/api/subtitle", args["job_id"], json=body)
+    resp = await client.post("/api/subtitle", json=body)
     if resp.status_code >= 400:
         return _api_error(resp), True
     return _with_download_url(resp.json()), False
@@ -571,22 +471,10 @@ async def _tool_recut_clip(client, args):
     for k in ("snap_to_words", "reapply_captions", "framing"):
         if args.get(k) is not None:
             body[k] = args[k]
-    resp = await _job_call(client, "POST", "/api/clip/rerender", args["job_id"], json=body)
+    resp = await client.post("/api/clip/rerender", json=body)
     if resp.status_code >= 400:
         return _api_error(resp), True
     return _with_download_url(resp.json()), False
-
-
-async def _tool_publish_clip(client, args):
-    body = {"job_id": args["job_id"], "clip_index": args["clip_index"],
-            "platforms": args["platforms"]}
-    for k in ("title", "description", "scheduled_date", "timezone"):
-        if args.get(k) is not None:
-            body[k] = args[k]
-    resp = await _job_call(client, "POST", "/api/social/post", args["job_id"], json=body)
-    if resp.status_code >= 400:
-        return _api_error(resp), True
-    return resp.json(), False
 
 
 _TOOL_IMPLS = {
@@ -594,10 +482,8 @@ _TOOL_IMPLS = {
     "create_upload": _tool_create_upload,
     "get_job_status": _tool_get_job_status,
     "list_clips": _tool_list_clips,
-    "get_quota": _tool_get_quota,
     "add_subtitles": _tool_add_subtitles,
     "recut_clip": _tool_recut_clip,
-    "publish_clip": _tool_publish_clip,
 }
 
 
@@ -709,37 +595,9 @@ async def handle_message(msg, tool_caller) -> Optional[dict]:
 # --------------------------------------------------------------------------- #
 # Transport endpoints
 # --------------------------------------------------------------------------- #
-def _billing_enabled() -> bool:
-    return os.environ.get("BILLING_ENABLED", "").lower() in ("1", "true", "yes")
-
-
-async def _authorized(request: Request) -> bool:
-    """Cloud mode requires a resolvable user (API key or JWT) before any RPC.
-
-    The internal endpoints would each reject anonymous calls anyway; failing
-    once here with a clear 401 is what lets MCP clients surface 'add your API
-    key' instead of a per-tool 402. Self-host stays open (BYOK)."""
-    if not _billing_enabled():
-        return True
-    from silentshorts.cloud.auth import get_current_user_optional
-    return (await get_current_user_optional(request)) is not None
-
-
+@router.post("/mcp/", include_in_schema=False)
 @router.post("/mcp")
 async def mcp_endpoint(request: Request):
-    if not await _authorized(request):
-        # OAuth-capable clients (claude.ai, ChatGPT) read resource_metadata off
-        # this header and run the login flow themselves; everyone else gets the
-        # API-key hint in the body.
-        from silentshorts.cloud import mcp_oauth
-        u = request.base_url
-        return JSONResponse(
-            {"error": "Authentication required. Connect with OAuth (claude.ai, ChatGPT) "
-                      "or pass an SilentShorts API key: Authorization: Bearer osk_... "
-                      "(create one in the dashboard)."},
-            status_code=401,
-            headers={"WWW-Authenticate": mcp_oauth.www_authenticate(f"{u.scheme}://{u.netloc}")},
-        )
     try:
         msg = json.loads(await request.body())
     except Exception:

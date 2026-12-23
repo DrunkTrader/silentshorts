@@ -1,27 +1,27 @@
-/* Design tokens. Light is the default; dark is `html[data-theme="dark"]`, set
- * before first paint by the inline script in index.html (see lib/theme.js).
+/* Design tokens. Light is :root; dark is `html[data-theme="dark"]`, set before
+ * first paint by the inline script in index.html (see lib/theme.js).
  *
  * Colours are stored as bare OKLCH channels (--c-*) so Tailwind can compose
  * alpha (`bg-brass/10`); the --color-* aliases are ready-to-use values.
- * Warm greys, true-black ink, ONE accent (ember orange, hue ~40-50). */
+ * A dark, video-first editing room: neutral graphite surfaces that keep 9:16
+ * previews the brightest thing on screen, and ONE accent (ember orange) that
+ * fills the primary action. */
 
 :root {
   color-scheme: light;
 
-  /* surfaces: page, raised card, sunken/hover */
-  --c-paper: 98.1% 0.003 85;      /* ~#FAF9F7 */
-  --c-paper-2: 100% 0 0;          /* #FFFFFF */
-  --c-paper-3: 95.6% 0.004 85;
+  /* surfaces: canvas, raised panel, hover/inset */
+  --c-paper: 97.6% 0.003 270;
+  --c-paper-2: 100% 0 0;
+  --c-paper-3: 94.8% 0.004 270;
   /* ink */
-  --c-ink: 14.5% 0 0;             /* ~#0A0A0A */
-  --c-ink-2: 33% 0.006 85;
-  --c-muted: 45% 0.008 85;        /* ~#5F5E5A, >=6:1 on every surface */
-  --c-rule: 14.5% 0 0 / 0.07;
-  --c-rule-2: 14.5% 0 0 / 0.14;
-  /* accent: deep ember so it carries text at AA on white and paper */
-  --c-accent: 52% 0.18 40;
+  --c-ink: 17% 0.006 270;
+  --c-ink-2: 32% 0.008 270;
+  --c-muted: 46% 0.01 270;        /* >=6:1 on paper and paper-2 */
+  --c-rule: 17% 0.006 270 / 0.09;
+  --c-rule-2: 17% 0.006 270 / 0.16;
+  --c-accent: 53% 0.18 42;        /* white label on the fill stays >=4.5:1 */
   --c-accent-ink: 100% 0 0;
-  --c-accent-2: 52% 0.18 40;      /* legacy "coral": same single accent */
   /* states (text-safe) */
   --c-ok: 46% 0.11 150;
   --c-danger: 52% 0.2 25;
@@ -31,104 +31,40 @@
   --color-paper-2: oklch(var(--c-paper-2));
   --color-paper-3: oklch(var(--c-paper-3));
   --color-ink: oklch(var(--c-ink));
-  --color-ink-2: oklch(var(--c-ink-2));
   --color-muted: oklch(var(--c-muted));
   --color-rule: oklch(var(--c-rule));
   --color-rule-2: oklch(var(--c-rule-2));
-  --rule-blueprint: oklch(var(--c-rule) / 0.5);
   --color-accent: oklch(var(--c-accent));
   --color-accent-ink: oklch(var(--c-accent-ink));
-  --color-accent-2: oklch(var(--c-accent-2));
   --color-glow: oklch(var(--c-accent) / 0.25);
-  --color-paper-emit: oklch(var(--c-accent) / 0.025);
   --color-focus: oklch(var(--c-accent));
   --color-ok: oklch(var(--c-ok));
   --color-danger: oklch(var(--c-danger));
   --color-warn: oklch(var(--c-warn));
 
   /* soft shadows over heavy borders */
-  --shadow-card: 0 1px 2px oklch(20% 0.01 85 / 0.05), 0 8px 24px -12px oklch(20% 0.01 85 / 0.12);
-  --shadow-pop: 0 2px 4px oklch(20% 0.01 85 / 0.06), 0 18px 48px -12px oklch(20% 0.01 85 / 0.22);
+  --shadow-card: 0 1px 2px oklch(20% 0.01 270 / 0.05);
+  --shadow-pop: 0 2px 6px oklch(20% 0.01 270 / 0.06), 0 16px 40px -12px oklch(20% 0.01 270 / 0.2);
 
   /* type */
-  --font-display: "Instrument Serif", "Instrument Serif Fallback", ui-serif, Georgia, serif;
   --font-body: "Geist", "Geist Fallback", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "JetBrains Mono Fallback", ui-monospace, SFMono-Regular, monospace;
-  --text-display: clamp(3rem, 6vw + 1rem, 6rem);
-  --tracking-display: -0.018em;
+  --tracking-display: -0.022em;
   --tracking-micro: 0.08em;
   --leading-body: 1.6;
 
-  /* geometry scale */
-  --radius-sm: 8px;
-  --radius-input: 12px;
-  --radius-card: 20px;
-  --radius-pill: 999px;
+  /* geometry: controls at 8px, panels at 12px */
+  --radius-sm: 6px;
+  --radius-input: 8px;
+  --radius-card: 12px;
 
   /* motion: 150-250 ms, ease-out */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-short: 180ms;
-  --dur-reveal: 240ms;
-  --dur-pulse: 4s;
 }
 
 html[data-theme="dark"] {
   color-scheme: dark;
-  --c-paper: 13.5% 0.002 85;      /* ~#0B0B0C */
-  --c-paper-2: 17.4% 0.003 85;    /* ~#141415 */
-  --c-paper-3: 22% 0.004 85;
-  --c-ink: 96.5% 0.005 90;        /* ~#F5F4F0 */
-  --c-ink-2: 86% 0.006 90;
-  --c-muted: 68% 0.008 85;
-  --c-rule: 96.5% 0.005 90 / 0.08;
-  --c-rule-2: 96.5% 0.005 90 / 0.15;
-  --c-accent: 74% 0.16 48;        /* same hue, lightened */
-  --c-accent-ink: 17% 0.03 48;
-  --c-accent-2: 74% 0.16 48;
-  --c-ok: 76% 0.12 150;
-  --c-danger: 70% 0.17 25;
-  --c-warn: 80% 0.14 80;
-  --color-paper-emit: oklch(var(--c-accent) / 0.04);
-  --color-glow: oklch(var(--c-accent) / 0.35);
-  --shadow-card: 0 1px 0 oklch(100% 0 0 / 0.03) inset, 0 12px 32px -16px oklch(0% 0 0 / 0.6);
-  --shadow-pop: 0 1px 0 oklch(100% 0 0 / 0.04) inset, 0 24px 60px -12px oklch(0% 0 0 / 0.75);
-}
-
-/* Studio: the signed-in app workspace (html[data-surface="studio"], set by
- * App.jsx while it is mounted, so modals portalled to <body> follow too).
- * A dark, video-first editing room: neutral graphite surfaces that keep 9:16
- * previews the brightest thing on screen, Geist headings, controls at 8px and
- * panels at 12px, and the brand ember as the one accent, filling the primary
- * action. The landing, pricing and account pages never carry the attribute,
- * so the blocks below cannot reach them. */
-html[data-surface="studio"] {
-  --font-display: var(--font-body);
-  --tracking-display: -0.022em;
-  --radius-sm: 6px;
-  --radius-input: 8px;
-  --radius-card: 12px;
-  --radius-btn: 8px;
-  --btn-primary-bg: var(--color-accent);
-  --btn-primary-fg: var(--color-accent-ink);
-}
-
-html[data-surface="studio"][data-theme="light"] {
-  --c-paper: 97.6% 0.003 270;
-  --c-paper-2: 100% 0 0;
-  --c-paper-3: 94.8% 0.004 270;
-  --c-ink: 17% 0.006 270;
-  --c-ink-2: 32% 0.008 270;
-  --c-muted: 46% 0.01 270;        /* >=6:1 on paper and paper-2 */
-  --c-rule: 17% 0.006 270 / 0.09;
-  --c-rule-2: 17% 0.006 270 / 0.16;
-  --c-accent: 53% 0.18 42;        /* white label on the fill stays >=4.5:1 */
-  --c-accent-ink: 100% 0 0;
-  --c-accent-2: 53% 0.18 42;
-  --shadow-card: 0 1px 2px oklch(20% 0.01 270 / 0.05);
-  --shadow-pop: 0 2px 6px oklch(20% 0.01 270 / 0.06), 0 16px 40px -12px oklch(20% 0.01 270 / 0.2);
-}
-
-html[data-surface="studio"][data-theme="dark"] {
   --c-paper: 15.5% 0.004 270;     /* canvas */
   --c-paper-2: 19.5% 0.005 270;   /* panels, sidebar, modals */
   --c-paper-3: 24.5% 0.006 270;   /* hover, inset, selected */
@@ -139,11 +75,10 @@ html[data-surface="studio"][data-theme="dark"] {
   --c-rule-2: 97% 0.003 270 / 0.14;
   --c-accent: 73% 0.18 45;
   --c-accent-ink: 17% 0.04 45;
-  --c-accent-2: 73% 0.18 45;
   --c-ok: 77% 0.14 155;
   --c-danger: 70% 0.18 25;
   --c-warn: 82% 0.14 80;
-  --color-paper-emit: oklch(var(--c-accent) / 0.05);
+  --color-glow: oklch(var(--c-accent) / 0.35);
   --shadow-card: 0 1px 0 oklch(100% 0 0 / 0.035) inset;
   --shadow-pop: 0 1px 0 oklch(100% 0 0 / 0.05) inset, 0 20px 48px -16px oklch(0% 0 0 / 0.7);
 }

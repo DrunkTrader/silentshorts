@@ -45,25 +45,42 @@ def test_lists_are_copies():
     assert yt_clients.hd_extractor_args("", "/x.js")["youtube"]["player_client"] == ["default", "mweb"]
 
 
-def test_probe_uses_the_same_lists(monkeypatch):
-    metering = pytest.importorskip("silentshorts.cloud.metering")
-    monkeypatch.setenv("BGUTIL_SCRIPT_PATH", "/opt/gen.js")
-    monkeypatch.delenv("BGUTIL_BASE_URL", raising=False)
-    monkeypatch.setenv("STATIC_PROXY_URLS", "")
-    monkeypatch.setenv("PROXY_URL", "")
-    monkeypatch.delenv("YOUTUBE_COOKIES", raising=False)
-    seen = {}
+def test_js_runtime_skips_a_broken_binary_on_path(monkeypatch, tmp_path):
+    stub = tmp_path / "deno"
+    stub.write_text("#!/bin/sh\nexit 1\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    yt_clients.js_runtimes.cache_clear()
+    try:
+        assert yt_clients.js_runtimes() == {}
+    finally:
+        yt_clients.js_runtimes.cache_clear()
 
-    def fake(url, proxies, strategies, static_errors, paid, ck_path):
-        seen["strategies"] = strategies
-        return 1.0
 
-    monkeypatch.setattr(metering, "_probe_with_proxies", fake)
-    metering.probe_url_minutes("https://www.youtube.com/watch?v=abc")
-    # (extractor args, send the cookies): the fallback step goes out anonymously,
-    # like the download's 'fallback-static' attempt — see
-    # tests/test_probe_anonymous_fallback.py.
-    assert seen["strategies"] == [
-        (yt_clients.hd_extractor_args("", "/opt/gen.js"), True),
-        (yt_clients.fallback_extractor_args("", "/opt/gen.js"), False),
-    ]
+# --- which failures of a free route justify the per-GB proxy ---------------
+
+class TestStaticFailureWarrantsPaid:
+    def test_ip_specific_failures_do(self):
+        for err in ("ERROR: Sign in to confirm you're not a bot",
+                    # fake on Decodo IPs: 5 videos "unavailable" on all three
+                    # statics downloaded fine through the paid proxy (1-sep)
+                    "ERROR: [youtube] BJW5gAgk4bg: Video unavailable",
+                    "HTTP Error 403: Forbidden", "HTTP Error 429: Too Many Requests",
+                    "ProxyError: Tunnel connection failed: 407",
+                    "Unable to download webpage: The read operation timed out"):
+            assert yt_clients.static_failure_warrants_paid(err), err
+
+    def test_content_failures_do_not(self):
+        for err in ("ERROR: Private video. Sign in if you've been granted access",
+                    "This video has been removed by the uploader",
+                    "Join this channel to get access to members-only content",
+                    "no duration in metadata", "Premieres in 3 hours",
+                    "Unsupported URL: https://shopee.vn/product", "Sign in to confirm your age",
+                    # the paid pool exits from the same blocked countries: 5 of 6
+                    # paid probes 3-5 sep 2026 failed with the identical error
+                    "The uploader has not made this video available in your country"):
+            assert not yt_clients.static_failure_warrants_paid(err), err
+
+    def test_unknown_errors_stay_free(self):
+        assert not yt_clients.static_failure_warrants_paid("something odd happened")
+        assert not yt_clients.static_failure_warrants_paid("")

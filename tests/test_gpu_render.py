@@ -177,7 +177,7 @@ class TestEncodeScenes:
 
     def _encode(self, tmp_path):
         specs = _scene() * 3
-        reframe_v2.encode_scenes("clip.mp4", specs, W, H, OW, OH, 30, str(tmp_path), None,
+        reframe_v2.encode_scenes("clip.mp4", specs, W, H, OW, OH, 30, str(tmp_path),
                                  str(tmp_path / "final.mp4"))
 
     def test_gpu_render_replaces_the_segments(self, monkeypatch, tmp_path):
@@ -213,3 +213,8 @@ def test_captions_or_hook_in_the_reframe_graph_would_leave_the_gpu_path(monkeypa
     for merged in (with_captions, with_hook):
         assert gpu_render.render("in.mp4", [(0.0, 2.0, merged, None)], W, H, OW, OH,
                                  30.0, str(tmp_path / "o.mp4")) is False
+
+
+def test_division_by_zero_is_unsupported_not_a_crash():
+    with pytest.raises(gpu_render.Unsupported):
+        gpu_render._eval("iw/(ih-ih)", {"iw": 10, "ih": 4})

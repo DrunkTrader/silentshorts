@@ -18,7 +18,6 @@ ENV/
 # Node
 node_modules/
 remotion/node_modules/
-render-service/node_modules/
 dashboard/node_modules/
 
 # IDE

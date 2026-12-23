@@ -1,33 +1,36 @@
 """/videos must hand out deliverables, not the whole working directory.
 
-The mount was a plain StaticFiles over OUTPUT_DIR, so anyone holding a job id
-(it travels in every clip URL) could also fetch `.owner` (a user uuid),
-`.resume.json` (the customer's own webhook_secret), `.transcript_checkpoint.json`
-and `<title>_metadata.json`, which carries the full transcript of their video.
-All four were verified served, unauthenticated, against production on
-7-sep-2026. media_auth shipped the allowlist in 96f0139 but nothing imported it.
-
-This is the path half only: the clips and the untouched source video in the
-same directory are still public to whoever has the job id.
+The same folder holds ``.resume.json`` (the caller's webhook secret),
+``.transcript_checkpoint.json`` and ``<title>_metadata.json``.
 """
 import pytest
 
-media_auth = pytest.importorskip("silentshorts.api.media_auth")
-restoring_static = pytest.importorskip("silentshorts.api.restoring_static")
+media_files = pytest.importorskip("silentshorts.api.media_files")
 
 
-class TestTheGuardIsWiredIn:
-    def test_the_videos_mount_carries_the_allowlist(self):
-        app = pytest.importorskip("silentshorts.api.app")
-        mount = next(r for r in app.app.routes
-                     if getattr(r, "name", None) == "videos")
-        # app._media_guard wraps the allowlist (and adds the free-plan rule
-        # that refuses a marked job's clean twins, tests/test_watermark_delivery).
-        assert mount.app.guard is app._media_guard, \
-            "/videos is serving the working directory with no allowlist"
-        assert not app._media_guard("job/.resume.json")
-        assert not app._media_guard("job/x_metadata.json")
-        assert app._media_guard("job/x_clip_1.mp4")
+def test_the_videos_mount_carries_the_allowlist():
+    import os
+    import shutil
+    import uuid
+    app_module = pytest.importorskip("silentshorts.api.app")
+    from fastapi.testclient import TestClient
+    mount = next(r for r in app_module.app.routes if getattr(r, "name", None) == "videos")
+    job = str(uuid.uuid4())
+    d = os.path.join(mount.app.directory, job)
+    os.makedirs(d)
+    try:
+        for name in ("clip_1.mp4", "x_metadata.json", ".resume.json"):
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(b"0123456789")
+        c = TestClient(app_module.app)
+        assert c.get(f"/videos/{job}/clip_1.mp4").content == b"0123456789"
+        # Players seek with Range requests.
+        part = c.get(f"/videos/{job}/clip_1.mp4", headers={"Range": "bytes=2-4"})
+        assert part.status_code == 206 and part.content == b"234"
+        assert c.get(f"/videos/{job}/x_metadata.json").status_code == 404
+        assert c.get(f"/videos/{job}/.resume.json").status_code == 404
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 class TestWhatMayLeave:
@@ -36,7 +39,7 @@ class TestWhatMayLeave:
         "job/autosubs_1.ass", "job/subs.srt", "job/thumb.jpg", "job/clips.zip",
     ])
     def test_deliverables_pass(self, rel):
-        assert media_auth.is_servable(rel)
+        assert media_files.is_servable(rel)
 
     @pytest.mark.parametrize("rel", [
         "job/.owner",
@@ -51,7 +54,7 @@ class TestWhatMayLeave:
         "",
     ])
     def test_everything_else_is_refused(self, rel):
-        assert not media_auth.is_servable(rel)
+        assert not media_files.is_servable(rel)
 
 
 def test_thumbnails_mount_serves_images_only():

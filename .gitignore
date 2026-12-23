@@ -59,3 +59,4 @@ split_library/*
 
 # Local agent handoff notes
 HANDOFF_PROMPT.md
+*.egg-info/
