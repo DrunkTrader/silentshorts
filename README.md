@@ -3,7 +3,7 @@
 SilentShorts turns long videos into vertical 9:16 clips for YouTube Shorts, TikTok and Instagram Reels. It is open source under the MIT license, and you run it on your own machine with Docker. There is no watermark and no usage cap. You bring the hardware and your own API keys.
 
 It runs on your own machine for one user: no accounts, no billing, no hosted service.
-There is a dashboard, a Telegram bot, an [n8n workflow](docs/n8n.md) that takes videos
+There is a dashboard, a Telegram bot, a [Google Drive watcher](docs/google.md) that takes videos
 from Google Drive and schedules the clips on YouTube, an MCP server and a REST API.
 
 ## How it works
@@ -36,8 +36,9 @@ the card cannot be drawn, the clip falls back to the plain layout.
 ## Publishing to YouTube
 
 Clips go through one publish queue with a daily cap and a schedule. You drive it from
-the dashboard, from Telegram, or let n8n fill it.
+the dashboard, from Telegram, or let Google Drive fill it.
 
+- [Google accounts](docs/google.md): connect YouTube channels and Google Drive in Settings; drop a video in a folder and its clips go out on a schedule.
 - [n8n](docs/n8n.md): drop a video in a Google Drive folder and the clips go out on a schedule.
 - [Built-in YouTube receiver](docs/youtube-upload.md): the same uploads without n8n.
 - [Drive watcher](docs/drive-pipeline.md): Google Drive intake with rclone, without n8n.

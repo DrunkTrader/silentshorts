@@ -1,5 +1,10 @@
 # Google Drive to YouTube with n8n
 
+> The app does this by itself now, with more than one channel and from Telegram: see
+> [google.md](google.md). Use n8n only if you want to build on the workflows. Run one
+> of the two on a Drive folder, never both. A YouTube channel connected in Settings is
+> used instead of the upload workflow.
+
 Drop a video into a Google Drive folder. SilentShorts cuts it into clips, gives
 each clip a publish time, and uploads it to YouTube when that time comes.
 [n8n](https://n8n.io) does the Google part, so you connect Google in a browser

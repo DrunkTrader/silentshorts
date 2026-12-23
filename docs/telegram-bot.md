@@ -65,6 +65,20 @@ in a group, list the members' user ids too).
   public) with one button each; `/visibility public` sets it directly. "Applies
   to videos still in the queue that follow the default." A clip you gave its own
   visibility keeps it. The same setting is in the dashboard.
+- `/slots` shows the times of day queued clips go to YouTube, one clip each;
+  `/slots 09:00 14:00 19:00` changes them (`TELEGRAM_TIMEZONE`), `/slots default`
+  goes back to `PUBLISH_SLOTS`. Clips that already have a time keep it.
+- `/channel` picks the YouTube channel new uploads go to, when more than one is
+  connected ([google.md](google.md)). Clips that already have a time keep theirs; the
+  📺 button in `/queue` changes one clip.
+- `/input` lists the videos in the Google Drive input folder; a tap opens the settings
+  panel for that one video, and Start queues it ahead of the others. It also turns
+  automatic mode on or off.
+- `/drive` opens the settings panel for videos from the Google Drive input folder
+  ([google.md](google.md)): the same options, Tweet Card details included, without split
+  screen, timestamps and privacy. Save applies it from the next video on.
+- A Drive clip has no message of its own, so the bot writes when it is on YouTube
+  or its upload failed.
 - When the Drive watcher queues clips, the bot sends "<n> new clips from <file>
   waiting in the publish queue" with an Open queue button.
 - Pick it yourself: `/cut [job] <start>-<end>` (`mm:ss`, `h:mm:ss` or seconds,

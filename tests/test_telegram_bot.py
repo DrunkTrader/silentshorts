@@ -597,7 +597,7 @@ def test_upload_hidden_when_webhook_unset(tmp_path):
     deliver_job(r)
     assert "reply_markup" not in multipart_fields(r.named("sendVideo")[0])
     run(r.bot.handle_update(msg("/help")))
-    assert "N8N_UPLOAD_WEBHOOK_URL is not set" in r.texts()[-1]
+    assert "Upload to YouTube is off" in r.texts()[-1]
     press(r, f"u:{JOB}:0")
     assert r.named("POST /webhook/abc-secret-path") == []
 

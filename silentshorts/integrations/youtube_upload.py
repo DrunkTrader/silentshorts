@@ -24,6 +24,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import io
 import json
 import logging
 import os
@@ -254,6 +255,19 @@ async def upload_video(client: httpx.AsyncClient, f, size: int, *, title: str,
         if r is not None and r.status_code < 500 and r.status_code != 308:
             raise _api_error(r)
     raise UploadError("YouTube upload kept failing (network or server errors): try again later")
+
+
+async def send_clip(data: bytes, form: dict, path: str) -> dict:
+    """Upload one clip with the token file ``path``; ``form`` and the answer are those
+    of the webhook contract. Raises UploadError."""
+    async with client_factory() as client:
+        res = await upload_video(
+            client, io.BytesIO(data), len(data), title=_clean(" ".join(form["title"].split()))[:TITLE_CHARS],
+            description=_clean(form.get("description") or "")[:DESCRIPTION_CHARS],
+            tags=_tags(form.get("tags") or ""), privacy=form["privacy"], path=path,
+            category=form.get("category"), language=form.get("language"))
+    log.info("youtube upload done: video %s, privacy %s", res["video_id"], res["privacy"])
+    return {"ok": True, **res}
 
 
 # --- the webhook receiver ------------------------------------------------

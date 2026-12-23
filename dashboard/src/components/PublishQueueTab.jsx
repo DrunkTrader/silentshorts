@@ -54,6 +54,15 @@ function ItemEditor({ item, settings, busy, onSave, onCancel }) {
           {PRIVACIES.map((p) => <option key={p} value={p}>{cap(p)}</option>)}
         </select>
       </div>
+      {settings.channels?.length > 0 && (
+        <div>
+          <label htmlFor={`${id}-channel`} className="eyebrow block mb-1.5">YouTube channel</label>
+          <select id={`${id}-channel`} className="input-field" value={draft.channel} onChange={set('channel')}>
+            <option value="">Follow default ({settings.channels.find((c) => c.id === settings.default_channel)?.title})</option>
+            {settings.channels.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
+          </select>
+        </div>
+      )}
       <div className="sm:col-span-2 flex flex-wrap gap-2">
         <Button type="submit" disabled={busy || !draft.title.trim() || !Object.keys(patch).length}>Save</Button>
         {item.state === 'pending' && (
@@ -96,6 +105,7 @@ function ItemRow({ item, settings, busy, editing, onEdit, onAction, onSave }) {
             <h3 className="text-sm font-medium text-ink break-words min-w-0">{item.title || 'Untitled clip'}</h3>
             <Chip tone={STATE_TONE[item.state] || 'neutral'} data-state={item.state}>{cap(item.state)}</Chip>
             <Chip tone="neutral">{cap(effective)}{item.privacy ? '' : ' (default)'}</Chip>
+            {item.channel_title && settings.channels?.length !== 1 && <Chip tone="neutral">{item.channel_title}</Chip>}
             {forced && <Chip tone="warn">Forced private{item.requested_privacy ? `, asked for ${item.requested_privacy}` : ''}</Chip>}
           </div>
           <p className="readout">

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 're
 import { Youtube, Instagram, ChevronDown, Check, Activity, Scissors, Settings, Plus, X, Terminal, Shield, Globe, RotateCcw, Calendar, AlertTriangle, KeyRound, Loader2, Download } from 'lucide-react';
 import KeyInput from './components/KeyInput';
 import MediaInput from './components/MediaInput';
+import GoogleAccounts from './components/GoogleAccounts';
 import McpConnectCard from './components/McpConnectCard';
 import ResultCard from './components/ResultCard';
 import ProcessingAnimation from './components/ProcessingAnimation';
@@ -704,6 +705,7 @@ function App() {
                   <Shield size={12} className="text-ok shrink-0" /> Privacy: keys only live in your browser (sent to backend just to process)
                 </p>
               </div>
+              <GoogleAccounts />
               <div className="mb-6"><McpConnectCard /></div>
               <KeyInput onKeySet={setApiKey} savedKey={apiKey}
                 twitchId={twitch.id} twitchSecret={twitch.secret} onTwitchSet={saveTwitch} />

@@ -47,6 +47,7 @@ The backend is the `silentshorts` package (no `.py` at the repo root). Run every
 - `silentshorts/selection/clip_selection.py`, `silentshorts/layouts/` (`layout_picker.py`, `reframe_v2.py`, `split_layout.py`, `screencast_layout.py`, `camera_inset.py`): moment picking and layouts.
 - `silentshorts/render/`: `editor.py` (Gemini FFmpeg effects), `hooks.py` (hook overlays), `subtitles.py` (SRT/ASS, burning), `translate.py` (ElevenLabs dubbing).
 - `silentshorts/api/mcp_server.py`, `silentshorts/api/mcp_stdio.py`: MCP over HTTP and stdio (`python -m silentshorts.api.mcp_stdio`).
+- `silentshorts/integrations/google_accounts.py`, `drive_watch.py`: the YouTube channels and Google Drive connected in Settings, and the Drive watcher (docs/google.md).
 - `silentshorts/integrations/`: Telegram intake bot, YouTube upload receiver (`youtube_upload.py`, docs/youtube-upload.md), the shared publish queue and the Drive watcher.
 - `dashboard/src/App.jsx`: main React component; the app opens at `/`.
 

@@ -21,8 +21,10 @@ from urllib.parse import urlsplit
 import httpx
 
 from silentshorts import features
+from silentshorts.integrations import google_accounts, youtube_upload
 from silentshorts.integrations import publish_queue as pq
 from silentshorts.integrations import queue_panel as qp
+from silentshorts.integrations.drive_watch import DriveWatch
 from silentshorts.layouts import tweet_card_config as card_cfg
 from silentshorts.layouts import tweet_card_fonts as card_fonts
 from silentshorts.pipeline import jsonfile
@@ -71,10 +73,23 @@ HELP = (
     "/queue - the publish queue shared with the dashboard (Drive and Telegram clips): set a time, "
     "visibility, approve, skip, upload now, retry, and Schedule all pending\n"
     "/visibility [private|unlisted|public] - show or set the default visibility of queued videos\n"
+    "/slots [09:00 14:00 19:00] - the times of day queued clips go to YouTube, one clip each\n"
+    "/channel - the YouTube channel new uploads go to, when more than one is connected\n"
+    "/input - the videos waiting in the Google Drive input folder: tap one to make clips from it now, "
+    "with its own settings; also turns automatic mode on or off\n"
+    "/drive - the settings for videos you put in the Google Drive input folder (layout with Tweet "
+    "Card, captions, number of clips...)\n"
     "/help - this text"
 )
-NO_UPLOAD = ("\n\nUpload to YouTube is off: N8N_UPLOAD_WEBHOOK_URL is not set on the server, "
-             "so clips come without approval buttons.")
+# The menu Telegram shows when "/" is typed.
+MENU = (("input", "Videos in the Google Drive input folder"), ("queue", "Publish queue: times, visibility, upload now"),
+        ("jobs", "Running jobs, with cancel"), ("drive", "How Google Drive videos are made"),
+        ("slots", "Publish times"), ("visibility", "Default visibility"), ("channel", "YouTube channel"),
+        ("clips", "Resend the clips of a job"), ("cut", "Cut an exact part as a clip"),
+        ("scheduled", "Scheduled uploads"), ("presets", "Saved settings"), ("library", "Split-screen videos"),
+        ("help", "What I can do"))
+NO_UPLOAD = ("\n\nUpload to YouTube is off: connect a channel in the dashboard's Settings. "
+             "Until then clips come without approval buttons.")
 
 # Panel settings: short key -> (label, choices). Values go to /api/process as-is
 # (see form_fields); privacy only travels to the n8n upload.
@@ -112,8 +127,16 @@ MAX_TIME = 172800
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")   # a library item id
 _JOB_RE = re.compile(r"^[A-Za-z0-9-]{1,48}$")
 QUEUE_ACTIONS = {"qk": "skip", "qu": "upload_now", "qr": "retry", "qe": "unschedule"}
-QUEUE_HEADS = frozenset({"ql", "qd", "qv", "qw", "qm", "qs", "qi", "qo", "vd", *QUEUE_ACTIONS})
+QUEUE_HEADS = frozenset({"ch", "qz", "ql", "qd", "qv", "qw", "qm", "qs", "qi", "qo", "vd", *QUEUE_ACTIONS})
 MAX_AHEAD = timedelta(days=60)      # scheduled uploads: furthest ahead
+DRIVE_HIDDEN = ("priv",)            # panel rows that mean nothing for Drive videos: /visibility sets it
+
+
+def drive_kind(src) -> Optional[str]:
+    """"all": the panel holds the settings of every Drive video; "one": of one video."""
+    return "all" if src.get("drive") else "one" if src.get("drive_file") else None
+
+
 LATE_AFTER = timedelta(minutes=2)   # a due upload started later than this says it ran late
 TICK_SECONDS = 30                   # scheduler check interval
 # Quick choices of the schedule menu: code -> (label, days from today, hour); "h" is now + 1 h.
@@ -700,6 +723,7 @@ class IntakeBot:
         self.data = {k: {} for k in STATE_KEYS}
         self.ignored = 0
         self._tasks: set = set()
+        self.drive_wake = asyncio.Event()   # something for the Drive watcher to do now
         self.keep_failed: set = set()   # clips whose last cleanup protection could not be set
         self._load()
 
@@ -820,7 +844,7 @@ class IntakeBot:
                 await self._say(c, chat_id, "Something went wrong with that message.")
 
     def _help(self):
-        return HELP + ("" if self.n8n_url else NO_UPLOAD)
+        return HELP + ("" if self.uploads_enabled else NO_UPLOAD)
 
     async def _dispatch(self, c, chat_id, msg):
         text = msg.get("text") or ""
@@ -863,7 +887,9 @@ class IntakeBot:
                   "/preset_default": self._preset_default,
                   "/library": self._library, "/jobs": self._jobs,
                   "/clips": self._clips, "/queue": self._queue_cmd,
-                  "/visibility": self._visibility_cmd}.get(name)
+                  "/visibility": self._visibility_cmd, "/slots": self._slots_cmd,
+                  "/drive": self._drive_cmd, "/channel": self._channel_cmd,
+                  "/input": self._input_cmd}.get(name)
             if fn:
                 return await fn(c, chat_id, rest)
             return await self._say(c, chat_id, self._help())
@@ -887,8 +913,9 @@ class IntakeBot:
     @staticmethod
     def panel_text(panel) -> str:
         src = panel["src"]
-        what = src.get("url") or (src.get("file") or {}).get("file_name") or "uploaded video"
-        s = panel["s"]
+        what = (src.get("url") or (src.get("file") or src.get("drive_file") or {}).get("file_name")
+                or "uploaded video")
+        s, drive = panel["s"], drive_kind(src)
         lines = [f"{label}: {_label(s[k])}" for k, (label, _) in OPTIONS.items()]
         if s["spl"] == "on":
             lines[list(OPTIONS).index("fmt")] += " (split screen needs it)"
@@ -899,8 +926,14 @@ class IntakeBot:
                 lines[list(OPTIONS).index(key)] += " (exact clips)"
         if s["lay"] == "tweet_card":
             lines.append(tc_line(s))
+        if drive:
+            lines = [ln for k, ln in zip([*OPTIONS, "tc"], lines) if k not in DRIVE_HIDDEN]
+        if drive == "all":
+            return ("Google Drive videos: every video in the input folder is made with these settings.\n\n"
+                    + "\n".join(lines) + "\n\nPick options, then press Save.")
         lines.append(ts_line(s))
-        lines.append(IntakeBot.split_line(s))
+        if not drive:
+            lines.append(IntakeBot.split_line(s))
         note = f"\n\n⚠️ {panel['note']}" if panel.get("note") else ""
         return f"New job: {what}\n\n" + "\n".join(lines) + note + "\n\nPick options, then press Start."
 
@@ -913,11 +946,14 @@ class IntakeBot:
                 f"(the bigger part is the clip), audio {s['aud']}, from {s['off']} s")
 
     @staticmethod
-    def panel_keyboard(s):
-        opts = [_btn(f"{label}: {_label(s[k])}", f"m:{k}") for k, (label, _) in OPTIONS.items()]
-        opts.append(_btn(f"Split screen: {s['spl']}", "m:spl"))
-        opts.append(_btn(f"Timestamps: {(s.get('ts') or {}).get('mode', 'off')}", "m:ts"))
-        start = [_btn("▶️ Start", "go")]
+    def panel_keyboard(s, drive=None):
+        opts = [_btn(f"{label}: {_label(s[k])}", f"m:{k}") for k, (label, _) in OPTIONS.items()
+                if not (drive and k in DRIVE_HIDDEN)]
+        if not drive:
+            opts.append(_btn(f"Split screen: {s['spl']}", "m:spl"))
+        if drive != "all":
+            opts.append(_btn(f"Timestamps: {(s.get('ts') or {}).get('mode', 'off')}", "m:ts"))
+        start = [_btn("✅ Save for Drive videos" if drive == "all" else "▶️ Start", "go")]
         if s["lay"] == "tweet_card":
             start.append(_btn("🐦 Tweet card details", "m:tc"))
         return _rows(opts, 2) + [start, [_btn("💾 Save as preset", "sv"), _btn("📂 Load preset", "ld")],
@@ -1038,12 +1074,14 @@ class IntakeBot:
                              "library, so split screen is off for this run.")
 
     async def _open_panel(self, c, chat_id, src, ts=None, note=None):
-        panel = {"src": src, "s": self._start_settings(chat_id)}
+        saved = self.data["queue"].get("drive_settings") if drive_kind(src) else None
+        panel = {"src": src, "s": clean_settings(saved) if saved else self._start_settings(chat_id)}
         await self._check_split_src(c, panel)
         panel["s"]["ts"] = ts
         if note and not panel.get("note"):
             panel["note"] = note
-        mid = await self._say(c, chat_id, self.panel_text(panel), self.panel_keyboard(panel["s"]))
+        mid = await self._say(c, chat_id, self.panel_text(panel),
+                              self.panel_keyboard(panel["s"], drive_kind(src)))
         if mid is None:
             return
         panels = self._panels(chat_id)
@@ -1053,7 +1091,7 @@ class IntakeBot:
         self._save()
 
     async def _redraw(self, c, chat_id, mid, panel, markup=None):
-        await self._edit(c, chat_id, mid, self.panel_text(panel), markup or self.panel_keyboard(panel["s"]))
+        await self._edit(c, chat_id, mid, self.panel_text(panel), markup or self.panel_keyboard(panel["s"], drive_kind(panel["src"])))
 
     async def _keys(self, c, chat_id, mid, markup):
         await self._tg(c, "editMessageReplyMarkup", json={
@@ -1091,6 +1129,8 @@ class IntakeBot:
             return await self._confirm_overwrite(c, chat_id, mid, arg == "y")
         if head == "lx":
             return await self._library_delete(c, chat_id, mid, arg)
+        if head in ("di", "dt"):
+            return await self._input_callback(c, chat_id, mid, head, arg)
         if head in ("cj", "cy", "cn"):
             return await self._job_cancel(c, chat_id, mid, head, arg)
         if head == "sm":
@@ -1105,7 +1145,8 @@ class IntakeBot:
             else:
                 kb = {"spl": lambda: self.split_keyboard(s), "tc": lambda: self.tc_keyboard(s),
                       "tcs": lambda: self.tc_style_keyboard(s), "tcf": lambda: self.tc_fonts_keyboard(s),
-                      "ts": lambda: self.ts_keyboard(s), "src": self.source_keyboard}.get(arg, lambda: self.panel_keyboard(s))()
+                      "ts": lambda: self.ts_keyboard(s), "src": self.source_keyboard}.get(
+                          arg, lambda: self.panel_keyboard(s, drive_kind(panel["src"])))()
             await self._keys(c, chat_id, mid, kb)
         elif head == "s":
             key, _, val = arg.partition(":")
@@ -1207,6 +1248,12 @@ class IntakeBot:
             self._panels(chat_id).pop(str(mid), None)
             self._save()
             await self._edit(c, chat_id, mid, "Cancelled.")
+        elif head in ("go", "tk") and drive_kind(panel["src"]):
+            if head == "tk":
+                s["tc"] = {}
+            if drive_kind(panel["src"]) == "all":
+                return await self._drive_save(c, chat_id, mid, panel)
+            return await self._drive_ask(c, chat_id, mid, panel)
         elif head in ("go", "tk"):
             if s["spl"] == "on" and not s["src"]:
                 return "Pick the extra video for the split screen first, or turn split screen off."
@@ -1776,7 +1823,7 @@ class IntakeBot:
 
     def clip_keyboard(self, job_id, i, rec):
         # Without the n8n webhook there is nothing to approve: no buttons at all.
-        if not self.n8n_url or rec.get("state") in ("uploading", "uploaded", "skipped"):
+        if not self.uploads_enabled or rec.get("state") in ("uploading", "uploaded", "skipped"):
             return []
         k = f"{job_id}:{i}"
         if rec.get("state") == "scheduled":
@@ -1834,7 +1881,7 @@ class IntakeBot:
                                         f"(up to {TITLE_CHARS} characters).")
             return None
         else:
-            if not self.n8n_url:
+            if not self.uploads_enabled:
                 return "Upload is off on this server."
             if (why := self.begin_upload(key)):   # also "⏫ Upload now" on a scheduled clip
                 return why
@@ -1846,7 +1893,7 @@ class IntakeBot:
     # One state per clip: "" -> scheduled -> uploading -> uploaded | failed. The
     # scheduler sends the same n8n request as the button (_upload), at rec["at"].
     async def _schedule_action(self, c, chat_id, mid, head, extra, key, rec):
-        if not self.n8n_url:
+        if not self.uploads_enabled:
             return "Upload is off on this server."
         if head == "q":
             if rec.get("state") == "scheduled":
@@ -1891,10 +1938,11 @@ class IntakeBot:
                 return "That clip is not scheduled."
             rec["state"] = ""
             rec.pop("at", None)
+            rec.pop("channel", None)
             rec.pop("late", None)
             self._save()
             await self._show_clip(c, key, rec)
-            await self._unkeep(c, key, rec)
+            await self._let_go(c, key, rec)
             if head == "qx":   # pressed in the /scheduled list: redraw it
                 text, markup = await self._scheduled_view(c, chat_id)
                 await self._edit(c, chat_id, mid, text, markup)
@@ -1945,7 +1993,7 @@ class IntakeBot:
     async def run_due(self):
         """Start every scheduled upload whose time has come, including the ones
         missed while the server was down (those say they ran late)."""
-        if not self.n8n_url:
+        if not self.uploads_enabled:
             return
         now = self.now()
         due, capped = [], None
@@ -1964,6 +2012,7 @@ class IntakeBot:
                 # Moved off "scheduled" before any await: no second tick or press can start it.
                 pq.move(rec, "start")
                 self._mark_started(rec)
+                pq.stamp_channel(rec)
                 if late:
                     rec["late"] = f"⏰ Ran late: it was scheduled for {self._local(at)}."
                 due.append(key)
@@ -2037,20 +2086,10 @@ class IntakeBot:
                     form["category"] = str(rec["category_id"])
                 if rec.get("language"):
                     form["language"] = str(rec["language"])
-                try:
-                    r = await c.post(
-                        self.n8n_url, timeout=600,
-                        headers={"X-SilentShorts-Secret": self.n8n_secret},
-                        data=form, files={"video": (got[1], got[0], "video/mp4")})
-                    try:
-                        result = r.json()
-                    except ValueError:
-                        result = {"ok": False, "error": f"n8n answered HTTP {r.status_code}"}
-                    if not isinstance(result, dict):
-                        result = {"ok": False, "error": "n8n answered something unexpected"}
-                except Exception as e:
-                    log.warning("n8n upload failed: %s", self._safe(e))
-                    result = {"ok": False, "error": "n8n did not answer (timeout or network)"}
+                if rec.get("channel") or not self.n8n_url:
+                    result = await self._to_channel(got[0], form, rec.get("channel"))
+                else:
+                    result = await self._to_webhook(c, got, form)
             if result.get("ok") is True:
                 pq.move(rec, "succeed")
                 rec.pop("error", None)
@@ -2066,7 +2105,35 @@ class IntakeBot:
                 rec["error"] = self._safe(result.get("error") or "unknown error")[:200]
             self._save()
             await self._show_clip(c, key, rec)
-            await self._unkeep(c, key, rec)   # no automatic retry: the file is free to go
+            await self._let_go(c, key, rec)   # no automatic retry
+        if rec.get("msg") is None:   # nothing in the chat shows this clip: say it
+            await self.notify(f"✅ On YouTube ({'private' if rec['forced_private'] else privacy}): {rec['title']}\n"
+                              f"{rec['youtube_url']}" if rec["state"] == "uploaded" else
+                              f"⚠️ Upload failed: {rec['title']}\n{rec['error']}\nOpen the queue to retry.",
+                              queue_button=rec["state"] == "failed")
+
+    async def _to_channel(self, data, form, channel):
+        """Upload with one of the YouTube channels connected in Settings."""
+        try:
+            path = google_accounts.channel_token(channel)
+            return await youtube_upload.send_clip(data, form, path)
+        except (google_accounts.GoogleError, youtube_upload.UploadError) as e:
+            lost = str(e) == youtube_upload.REAUTH
+            return {"ok": False, "error": f"Google ended the sign-in of {google_accounts.channel_title(channel)}: "
+                                          "connect it again in Settings" if lost else str(e)}
+
+    async def _to_webhook(self, c, got, form):
+        try:
+            r = await c.post(self.n8n_url, timeout=600, headers={"X-SilentShorts-Secret": self.n8n_secret},
+                             data=form, files={"video": (got[1], got[0], "video/mp4")})
+        except Exception as e:
+            log.warning("n8n upload failed: %s", self._safe(e))
+            return {"ok": False, "error": "n8n did not answer (timeout or network)"}
+        try:
+            result = r.json()
+        except ValueError:
+            return {"ok": False, "error": f"n8n answered HTTP {r.status_code}"}
+        return result if isinstance(result, dict) else {"ok": False, "error": "n8n answered something unexpected"}
 
     @staticmethod
     def _clip_name(rec):
@@ -2098,7 +2165,7 @@ class IntakeBot:
     # --- publish queue (shared with the dashboard through publish_queue) -------
     @property
     def uploads_enabled(self) -> bool:
-        return bool(self.n8n_url)
+        return bool(self.n8n_url or google_accounts.channels())
 
     def job_priv(self, key):
         """The Telegram panel's privacy for the clip's job, or None when it has no panel."""
@@ -2109,11 +2176,11 @@ class IntakeBot:
         return check_when(when, self.now())
 
     def next_slot(self) -> Optional[datetime]:
-        """The next free publish slot (PUBLISH_SLOTS, in the bot's timezone)."""
+        """The next free publish slot (/slots or PUBLISH_SLOTS, in the bot's timezone)."""
         now, queue = self.now(), self.data["queue"]
         taken = [at for r in self.data["clips"].values()
                  if pq.state_of(r) == "scheduled" and (at := pq.existing_time(r))]
-        return pq.next_slot(now, taken, pq.slot_times(), _zone(self.tz)[0], pq.daily_cap(),
+        return pq.next_slot(now, taken, pq.slot_times(queue), _zone(self.tz)[0], pq.daily_cap(),
                             pq.uploads_today(queue, now))
 
     def _mark_started(self, rec):
@@ -2132,6 +2199,7 @@ class IntakeBot:
             return why
         pq.move(rec, "upload_now")
         self._mark_started(rec)
+        pq.stamp_channel(rec)
         rec.pop("late", None)
         self._spawn(self._upload(key))
         return None
@@ -2165,6 +2233,38 @@ class IntakeBot:
         self.data["clips"][key] = rec
         return True
 
+    # A clip from Google Drive lives only on this server until it is
+    # published, so its file is kept while it waits, whatever its state.
+    @staticmethod
+    def _held(rec) -> bool:
+        src = pq.Source.of(rec)
+        return src.kind == "drive" and not src.drive_output_path
+
+    async def hold(self, c, key, rec):
+        """Keep a waiting clip's file from cleanup for as long as the API allows."""
+        rec["keep"] = True
+        self._save()
+        if await self._keep(c, key, rec, self.now() + MAX_AHEAD) != 200:
+            self.keep_failed.add(key)
+
+    async def _let_go(self, c, key, rec):
+        """Drop a clip's cleanup protection, unless it is a Drive clip that can still be published."""
+        if self._held(rec) and pq.state_of(rec) in ("pending", "failed"):
+            await self.hold(c, key, rec)
+        else:
+            await self._unkeep(c, key, rec)
+
+    async def hold_waiting(self, job_id):
+        async with self.client_factory() as c:
+            for key, rec in list(self.data["clips"].items()):
+                if key.rsplit(":", 1)[0] == job_id and pq.state_of(rec) == "pending" and self._held(rec):
+                    await self.hold(c, key, rec)
+
+    def drive_job_options(self) -> dict:
+        """The /api/process fields for videos from the Drive folder; {} until /drive is used."""
+        saved = self.data["queue"].get("drive_settings")
+        return form_fields(clean_settings(saved)) if saved else {}
+
     async def notify(self, text, queue_button=False):
         """A short message to every allowed chat, with an Open queue button when
         asked; never raises."""
@@ -2190,7 +2290,7 @@ class IntakeBot:
                     if await self._keep(c, key, rec, protect_until) != 200:
                         self.keep_failed.add(key)
                 elif release:
-                    await self._unkeep(c, key, rec)
+                    await self._let_go(c, key, rec)
         except Exception as e:
             log.warning("queue change not mirrored to telegram: %s", self._safe(e))
 
@@ -2431,6 +2531,8 @@ class IntakeBot:
         if state in ("pending", "scheduled", "failed"):
             rows.append([_btn(f"👁 {item['effective_privacy']} → {qp.next_privacy(item['effective_privacy'])}", f"qv:{k}")]
                         + ([_btn("Follow default", f"qw:{k}")] if item["privacy"] else []))
+            if len(google_accounts.channels()) > 1 or item["channel_title"] == "a removed channel":
+                rows.append([_btn(f"📺 {item['channel_title'][:40]} → next channel", f"qz:{k}")])
             rows.append([_btn("✏️ Edit title", f"t:{k}")])
         return rows + [[_btn("« Queue", f"ql:{page}")]]
     async def _queue_list(self, c, chat_id, mid, page, note=None):
@@ -2460,6 +2562,105 @@ class IntakeBot:
             except pq.QueueError as e:
                 return await self._say(c, chat_id, f"{e}. Use /visibility private, unlisted or public.")
         await self._say(c, chat_id, *self._visibility_view())
+    async def _slots_cmd(self, c, chat_id, rest):
+        word = rest.strip()
+        if word:
+            try:
+                pq.set_settings({"slots": None if word.lower() == "default" else word}, self)
+            except pq.QueueError as e:
+                return await self._say(c, chat_id, f"{e}. For example: /slots 09:00 14:00 19:00")
+        times, cap = pq.settings(self)["slots"], pq.daily_cap()
+        text = (f"Publish times: {', '.join(times)} ({_zone(self.tz)[1]}), one clip each.\n"
+                "Change them with /slots 09:00 14:00 19:00, or /slots default. Clips that already have a "
+                "time keep it; /queue changes one clip.")
+        if len(times) > cap:
+            text += f"\n⚠️ At most {cap} uploads a day go out (YOUTUBE_DAILY_CAP), so some times stay empty."
+        await self._say(c, chat_id, text)
+
+    async def _channel_cmd(self, c, chat_id, rest):
+        await self._say(c, chat_id, *self._channel_view())
+
+    def _channel_view(self):
+        channels, current = google_accounts.channels(), google_accounts.default_channel()
+        if not channels:
+            return "No YouTube channel is connected. Add one in the dashboard's Settings.", None
+        return ("New uploads go to: " + google_accounts.channel_title(current)
+                + "\nClips that already have a time keep their channel; /queue changes one clip.",
+                [[_btn(("✓ " if ch["id"] == current else "") + ch["title"][:40], f"ch:{ch['id']}")] for ch in channels])
+
+    async def _drive_cmd(self, c, chat_id, rest):
+        await self._open_panel(c, chat_id, {"drive": True})
+
+    # /input: callback_data "di:<drive file id>" opens a panel for that video,
+    # "dt:" switches automatic mode.
+    async def _input_cmd(self, c, chat_id, rest):
+        await self._say(c, chat_id, *await self._input_view(c))
+
+    async def _input_view(self, c):
+        account = google_accounts.drive()
+        if not account or not account["folders"]["input"]:
+            return ("Google Drive is not set up. Connect it once in the dashboard: Settings, Google "
+                    "accounts."), None
+        try:
+            videos = await google_accounts.Drive(c, account["id"]).files(account["folders"]["input"], videos=True)
+        except google_accounts.GoogleError as e:
+            return f"Could not read the input folder: {e}", None
+        except httpx.HTTPError:
+            return "Google Drive did not answer. Try again.", None
+        running = (self.data["queue"].get("drive_run") or {}).get("name")
+        lines = [f"Working on {running} now."] if running else []
+        lines.append(f"{len(videos)} video{'' if len(videos) == 1 else 's'} in the input folder"
+                     + (". Tap one to make clips from it with its own settings." if videos else "."))
+        lines.append("Automatic mode is on: new videos start by themselves with the /drive settings."
+                     if account["enabled"] else "Automatic mode is off: videos wait until you tap them.")
+        rows = [[_btn(f"🎬 {f['name'][:40]} ({int(f.get('size') or 0) // 1048576} MB)", f"di:{f['id']}")]
+                for f in videos[:20]]
+        rows.append([_btn(f"🔁 Automatic mode: turn {'off' if account['enabled'] else 'on'}", "dt:")])
+        return "\n".join(lines), rows
+
+    async def _input_callback(self, c, chat_id, mid, head, arg):
+        account = google_accounts.drive()
+        if not account:
+            return "Google Drive is not connected."
+        try:
+            if head == "dt":
+                google_accounts.set_drive(enabled=not account["enabled"])
+                self.drive_wake.set()
+                await self._edit(c, chat_id, mid, *await self._input_view(c))
+                return "Changed."
+            videos = await google_accounts.Drive(c, account["id"]).files(account["folders"]["input"], videos=True)
+        except google_accounts.GoogleError as e:
+            return str(e)
+        found = next((f for f in videos if f["id"] == arg), None)
+        if found is None:
+            return "That video is not in the input folder any more."
+        await self._open_panel(c, chat_id, {"drive_file": {"id": arg, "file_name": found["name"]}})
+        return None
+
+    async def _drive_ask(self, c, chat_id, mid, panel):
+        """Hand one video to the Drive watcher, with the settings of this panel."""
+        video, s = panel["src"]["drive_file"], {**clean_settings(panel["s"]), "ts": panel["s"].get("ts"), "spl": "off"}
+        asked = [a for a in self.data["queue"].get("drive_asked") or [] if a["file_id"] != video["id"]]
+        self.data["queue"]["drive_asked"] = asked + [
+            {"file_id": video["id"], "name": video["file_name"], "options": form_fields(s)}]
+        self._panels(chat_id).pop(str(mid), None)
+        self._save()
+        self.drive_wake.set()
+        await self._edit(c, chat_id, mid, self.panel_text(panel).rsplit("\n\n", 1)[0]
+                         + "\n\n✅ Asked for. It starts as soon as no other job runs.")
+        return "Asked for."
+
+    async def _drive_save(self, c, chat_id, mid, panel):
+        # Split screen is applied by the bot after a chat's own job, and timestamps
+        # belong to one video: neither can be a setting for every Drive video.
+        panel["s"] = {**clean_settings(panel["s"]), "spl": "off", "src": None}
+        self.data["queue"]["drive_settings"] = panel["s"]
+        self._panels(chat_id).pop(str(mid), None)
+        self._save()
+        await self._edit(c, chat_id, mid, self.panel_text(panel).rsplit("\n\n", 1)[0]
+                         + "\n\n✅ Saved. It applies from the next video on.")
+        return "Saved."
+
     def _visibility_view(self):
         current = pq.settings(self)["default_privacy"]
         return (f"Default visibility: {current}\n{qp.DEFAULT_NOTE}",
@@ -2474,6 +2675,13 @@ class IntakeBot:
                 return str(e)
             await self._edit(c, chat_id, mid, *self._visibility_view())
             return f"Default visibility: {arg}."
+        if head == "ch":
+            try:
+                pq.set_settings({"default_channel": arg}, self)
+            except pq.QueueError as e:
+                return str(e)
+            await self._edit(c, chat_id, mid, *self._channel_view())
+            return "Changed."
         if head in ("qs", "qi", "qo"):
             return await self._queue_schedule_all(c, chat_id, mid, head, arg)
         try:
@@ -2488,6 +2696,13 @@ class IntakeBot:
             body, toast = {"privacy": qp.next_privacy(item["effective_privacy"])}, None
         elif head == "qw":
             body, toast = {"privacy": None}, "Follows the default."
+        elif head == "qz":   # the next connected channel
+            ids = [ch["id"] for ch in google_accounts.channels()]
+            now = item["channel"] or google_accounts.default_channel()
+            if not ids:
+                return "No YouTube channel is connected."
+            body = {"channel": ids[(ids.index(now) + 1) % len(ids)] if now in ids else ids[0]}
+            toast = f"Channel: {google_accounts.channel_title(body['channel'])}"
         else:
             body, toast = {"action": QUEUE_ACTIONS[head]}, {
                 "qk": "Skipped.", "qu": "Uploading…", "qr": "Back in the queue.",
@@ -2540,11 +2755,14 @@ class IntakeBot:
         delay, conflict_logged = 1.0, False
         self.reconcile()
         pq.register(self)
+        drive = asyncio.ensure_future(DriveWatch(self).loop(stop, is_active))
         try:
             if not self.token:
                 return await self._scheduler(stop, is_active)
             self._spawn(self._scheduler(stop, is_active))   # first check now: runs uploads missed while down
             async with self.client_factory() as c:
+                await self._tg(c, "setMyCommands", json={
+                    "commands": [{"command": name, "description": text} for name, text in MENU]})
                 while not stop.is_set() and is_active():
                     try:
                         r = await c.post(f"{TG}/bot{self.token}/getUpdates", timeout=65,
@@ -2573,6 +2791,7 @@ class IntakeBot:
                         delay = min(60.0, delay * 2)
         finally:
             pq.unregister(self)
+            drive.cancel()
             for t in list(self._tasks):
                 t.cancel()
 
@@ -2618,11 +2837,12 @@ async def run_from_env(is_active: Callable[[], bool] = lambda: True, env=None):
 
 def queue_only(env) -> bool:
     """True when the publish queue should run without Telegram: no bot to own it,
-    and an upload webhook for the scheduler to send clips to."""
+    and a Google account or an upload webhook for it to work with."""
     bot = (env.get("TELEGRAM_INTAKE_TOKEN") and features.enabled("telegram")
            and _parse_ids(env.get("TELEGRAM_ALLOWED_CHAT_IDS", "")))   # without one the bot stays off
     return (not bot and features.enabled("youtube_upload")
-            and bool(env.get("N8N_UPLOAD_WEBHOOK_URL")) and bool(env.get("N8N_WEBHOOK_SECRET")))
+            and (google_accounts.connected()
+                 or bool(env.get("N8N_UPLOAD_WEBHOOK_URL")) and bool(env.get("N8N_WEBHOOK_SECRET"))))
 
 
 async def run_queue_only(is_active: Callable[[], bool] = lambda: True, env=None):

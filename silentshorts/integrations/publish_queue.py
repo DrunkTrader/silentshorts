@@ -15,6 +15,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, time, timedelta, timezone
 from typing import Optional
 
+from silentshorts.integrations import google_accounts
+
 log = logging.getLogger(__name__)
 
 PRIVACIES = ("private", "unlisted", "public")
@@ -29,6 +31,7 @@ MAX_TAGS = 30
 DEFAULT_CAP = 6
 DEFAULT_SLOTS = (time(9), time(14), time(19))
 SLOT_DAYS = 60   # how far ahead a free slot is looked for
+MAX_SLOTS = 24
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,48}$")
 
 # action -> (states it may start from, state it ends in). The only place the
@@ -95,7 +98,9 @@ class Source:
     kind: str = "telegram"
     name: str = ""
     drive_file_id: Optional[str] = None
-    drive_output_path: Optional[str] = None
+    drive_output_path: Optional[str] = None   # rclone watcher: the clip can be fetched back
+    drive_folder_id: Optional[str] = None     # the video's own folder, trashed once published
+    drive_account: Optional[str] = None       # the connected account that folder belongs to
 
     @classmethod
     def parse(cls, raw) -> "Source":
@@ -106,7 +111,9 @@ class Source:
             raise BadValue(f"source.kind must be one of {', '.join(SOURCE_KINDS)}")
         return cls(kind=kind, name=_text(raw.get("name"), "source.name", 200) or "",
                    drive_file_id=_text(raw.get("drive_file_id"), "source.drive_file_id", 200),
-                   drive_output_path=_remote_path(raw.get("drive_output_path")))
+                   drive_output_path=_remote_path(raw.get("drive_output_path")),
+                   drive_folder_id=_drive_id(raw.get("drive_folder_id")),
+                   drive_account=_drive_id(raw.get("drive_account")))
 
     @classmethod
     def of(cls, rec: dict) -> "Source":
@@ -138,6 +145,8 @@ class Item:
     attempts: int
     source: Source
     video_url: Optional[str]
+    channel: Optional[str] = None         # its own YouTube channel; None follows the default
+    channel_title: Optional[str] = None   # the channel it goes to now
 
     @classmethod
     def of(cls, key: str, rec: dict, queue: dict, job_priv: Optional[str] = None) -> "Item":
@@ -154,7 +163,8 @@ class Item:
             forced_private=bool(rec.get("forced_private")),
             requested_privacy=rec.get("requested_privacy"), error=rec.get("error") or None,
             attempts=int(rec.get("attempts") or 0), source=Source.of(rec),
-            video_url=rec.get("video_url") or rec.get("link") or None)
+            video_url=rec.get("video_url") or rec.get("link") or None,
+            channel=rec.get("channel") or None, channel_title=_channel_title(rec.get("channel")))
 
     def json(self) -> dict:
         out = asdict(self)
@@ -190,6 +200,19 @@ def resolve_privacy(rec: dict, queue: dict, job_priv: Optional[str] = None) -> s
     return job_priv if job_priv in PRIVACIES else env_privacy()
 
 
+def _channel_title(own: Optional[str]) -> Optional[str]:
+    if own:
+        return google_accounts.channel_title(own) or "a removed channel"
+    return google_accounts.channel_title(google_accounts.default_channel())
+
+
+def stamp_channel(rec: dict) -> None:
+    """Fix the channel of a clip that gets a time or an upload, so a later change
+    of the default never sends it to another channel."""
+    if not rec.get("channel") and (default := google_accounts.default_channel()):
+        rec["channel"] = default
+
+
 def daily_cap() -> int:
     try:
         return max(1, int(os.environ.get("YOUTUBE_DAILY_CAP", "")))
@@ -220,8 +243,28 @@ def reserve_upload(queue: dict, now: datetime) -> Optional[str]:
 
 
 # --- publish slots --------------------------------------------------------------
-def slot_times() -> tuple:
-    """The times of day in PUBLISH_SLOTS ("09:00,14:00,19:00"), in order."""
+def parse_slots(raw) -> list:
+    """The publish times an operator typed ("9:00, 18:30") as sorted HH:MM texts."""
+    words = re.split(r"[\s,]+", raw.strip()) if isinstance(raw, str) else raw
+    if not isinstance(words, list) or not all(isinstance(w, str) for w in words):
+        raise BadValue("slots must be times like 09:00,14:00,19:00")
+    times = set()
+    for word in filter(None, words):
+        try:
+            times.add(datetime.strptime(word, "%H:%M").strftime("%H:%M"))
+        except ValueError:
+            raise BadValue(f"{word[:20]} is not a time like 09:00") from None
+    if not 1 <= len(times) <= MAX_SLOTS:
+        raise BadValue(f"send 1 to {MAX_SLOTS} times, like 09:00,14:00,19:00")
+    return sorted(times)
+
+
+def slot_times(queue: Optional[dict] = None) -> tuple:
+    """The publish times of day, in order: the saved ones, else PUBLISH_SLOTS
+    ("09:00,14:00,19:00"), else the default."""
+    saved = (queue or {}).get("slots")
+    if saved:
+        return tuple(datetime.strptime(t, "%H:%M").time() for t in saved)
     times = set()
     for raw in filter(None, (p.strip() for p in os.environ.get("PUBLISH_SLOTS", "").split(","))):
         try:
@@ -267,6 +310,13 @@ def _remote_path(raw) -> Optional[str]:
     if path.startswith("/") or ".." in parts or "\0" in path:
         raise BadValue("source.drive_output_path must be a relative path")
     return path
+
+
+def _drive_id(raw) -> Optional[str]:
+    value = _text(raw, "drive_folder_id", 200)
+    if value is not None and not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        raise BadValue("the Google Drive id is not valid")
+    return value
 
 
 def parse_when(raw) -> datetime:
@@ -336,6 +386,12 @@ def running() -> bool:
     return _bot is not None
 
 
+def working() -> bool:
+    """An upload or a Drive video is under way."""
+    return running() and (bool(_bot.data["queue"].get("drive_run"))
+                          or any(state_of(r) == "uploading" for r in _bot.data["clips"].values()))
+
+
 def _need_bot(bot=None):
     """``bot`` when the caller is the bot itself, else the registered one."""
     bot = bot or _bot
@@ -349,6 +405,9 @@ def settings(bot=None) -> dict:
     queue = bot.data["queue"]
     return {"default_privacy": default_privacy(queue), "daily_cap": daily_cap(),
             "uploads_today": uploads_today(queue, bot.now()),
+            "slots": [t.strftime("%H:%M") for t in slot_times(queue)],
+            "channels": google_accounts.channels(),
+            "default_channel": google_accounts.default_channel(),
             "forced_private_seen": bool(queue.get("forced_private_seen"))}
 
 
@@ -372,9 +431,19 @@ def get_item(key: str, bot=None) -> dict:
 
 def set_settings(body, bot=None) -> dict:
     bot = _need_bot(bot)
-    if not isinstance(body, dict) or "default_privacy" not in body:
-        raise BadValue("default_privacy is required")
-    bot.data["queue"]["default_privacy"] = parse_default_privacy(body["default_privacy"])
+    if not isinstance(body, dict) or not {"default_privacy", "slots", "default_channel"} & set(body):
+        raise BadValue("default_privacy, slots or default_channel is required")
+    new = {}
+    if "default_privacy" in body:
+        new["default_privacy"] = parse_default_privacy(body["default_privacy"])
+    if "slots" in body:   # null goes back to PUBLISH_SLOTS
+        new["slots"] = None if body["slots"] is None else parse_slots(body["slots"])
+    if "default_channel" in body:
+        try:
+            google_accounts.set_default_channel(str(body["default_channel"]))
+        except google_accounts.GoogleError as e:
+            raise BadValue(str(e)) from None
+    bot.data["queue"].update(new)
     bot._save()
     return settings(bot)
 
@@ -390,9 +459,44 @@ def drive_status(body) -> dict:
     return {"ok": True}
 
 
-async def enqueue(job_id: str, source_raw, clips, auto_schedule: bool = False) -> dict:
+def set_drive_state(state: Optional[str], current: Optional[str] = None, error: Optional[str] = None) -> None:
+    """What the built-in Drive watcher is doing, for the dashboard; None = off."""
+    if state is None:
+        _drive.clear()
+    elif running():
+        drive_status({"state": state, "current": current, "error": error})
+
+
+# --- Drive folders of published videos --------------------------------------------
+def drive_cleanup() -> list:
+    """The Drive folders whose video is finished: every clip uploaded or skipped,
+    and at least one uploaded. ``[{"folder_id", "name", "account"}]``."""
+    folders: dict = {}
+    for rec in _need_bot().data["clips"].values():
+        src = Source.of(rec)
+        if src.drive_folder_id and src.drive_account and not rec.get("drive_cleaned"):
+            folders.setdefault(src.drive_folder_id, (src, []))[1].append(state_of(rec))
+    return [{"folder_id": folder, "name": src.name, "account": src.drive_account}
+            for folder, (src, states) in folders.items()
+            if set(states) <= {"uploaded", "skipped"} and "uploaded" in states]
+
+
+async def drive_cleaned(folder: str) -> None:
+    """A folder from ``drive_cleanup`` is in the trash."""
+    bot = _need_bot()
+    recs = [r for r in bot.data["clips"].values() if Source.of(r).drive_folder_id == folder]
+    for rec in recs:
+        rec["drive_cleaned"] = True
+    bot._save()
+    await bot.notify(f"🧹 {Source.of(recs[0]).name or 'The video'} is published. Its Google Drive folder is in "
+                     "the trash, where Google keeps it for 30 days.")
+
+
+async def enqueue(job_id: str, source_raw, clips, auto_schedule: bool = False,
+                  drive_copies: Optional[int] = None) -> dict:
     """Add a finished job's clips as pending items. A repeat adds nothing.
-    ``auto_schedule`` also gives each waiting clip of the job the next free slot."""
+    ``auto_schedule`` also gives each waiting clip of the job the next free slot.
+    ``drive_copies``: how many clips were saved in the video's Drive folder."""
     bot = _need_bot()
     if not isinstance(job_id, str) or not JOB_ID_RE.match(job_id):
         raise BadValue("job_id is not valid")
@@ -409,6 +513,11 @@ async def enqueue(job_id: str, source_raw, clips, auto_schedule: bool = False) -
             news = f"scheduled, the first for {bot._local(scheduled[0]['publish_at'])}."
         news += f" Not scheduled: {why}." if why else ""
     if added:
+        await bot.hold_waiting(job_id)
+        if drive_copies is not None and drive_copies < len(clips):
+            news += f"\n⚠️ Only {drive_copies} of {len(clips)} could be saved to Google Drive."
+        if source.drive_folder_id and drive_copies:
+            news += f"\nWatch them: https://drive.google.com/drive/folders/{source.drive_folder_id}"
         label = " ".join((source.name or source.kind).split())[:80]
         await bot.notify(f"{added} new clip{'s' if added != 1 else ''} from {label} {news}", queue_button=True)
     return out
@@ -434,7 +543,7 @@ async def _fill_slots(bot, job_id: str) -> tuple:
 
 def _plan(rec: dict, body: dict):
     """(actions, edits, when) for a PATCH body, validated against the current state."""
-    unknown = set(body) - {"publish_at", "privacy", "title", "description", "tags", "action"}
+    unknown = set(body) - {"publish_at", "privacy", "title", "description", "tags", "action", "channel"}
     if unknown:
         raise BadValue(f"unknown field: {sorted(unknown)[0]}")
     action = body.get("action")
@@ -450,6 +559,10 @@ def _plan(rec: dict, body: dict):
         edits["tags"] = parse_tags(body["tags"])
     if "privacy" in body:
         edits["privacy"] = parse_privacy(body["privacy"])
+    if "channel" in body:
+        if body["channel"] is not None and google_accounts.channel_title(str(body["channel"])) is None:
+            raise BadValue("that YouTube channel is not connected")
+        edits["channel"] = body["channel"]
     when = parse_when(body["publish_at"]) if body.get("publish_at") is not None else None
     if edits and state in ("uploading", "uploaded"):
         raise BadTransition(f"a clip that is {state} cannot be edited")
@@ -489,6 +602,8 @@ async def patch(key: str, body, bot=None) -> dict:
         why = bot.when_error(when)
         if why:
             raise BadValue(why)
+    if "channel" in edits:   # before an upload_now below reads it
+        rec["channel"] = edits["channel"]
     protect = release = False
     for action in actions:
         if action == "upload_now":
@@ -501,9 +616,11 @@ async def patch(key: str, body, bot=None) -> dict:
         if action == "schedule":
             rec["at"] = when.isoformat()
             rec.pop("late", None)
+            stamp_channel(rec)
             protect, release = True, False
         elif action in ("skip", "unschedule"):
             rec.pop("at", None)
+            rec.pop("channel", None)
             rec.pop("late", None)
             protect, release = False, True
         elif action == "retry":

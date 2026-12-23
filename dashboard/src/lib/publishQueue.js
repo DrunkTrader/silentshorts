@@ -86,6 +86,8 @@ export function editPatch(item, draft) {
   if (tags.join('\u0000') !== (item.tags || []).join('\u0000')) patch.tags = tags;
   const privacy = draft.privacy || null;
   if (privacy !== (item.privacy || null)) patch.privacy = privacy;
+  const channel = draft.channel || null;
+  if (channel !== (item.channel || null)) patch.channel = channel;
   const at = fromLocalInput(draft.publish_at);
   if (at && (!item.publish_at || new Date(item.publish_at).getTime() !== new Date(at).getTime())) {
     patch.publish_at = at;
@@ -99,6 +101,7 @@ export function draftFor(item) {
     description: item.description || '',
     tags: tagsText(item.tags),
     privacy: item.privacy || '',
+    channel: item.channel || '',
     publish_at: toLocalInput(item.publish_at),
   };
 }
