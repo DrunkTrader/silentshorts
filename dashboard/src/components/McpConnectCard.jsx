@@ -5,14 +5,9 @@ import { getApiUrl } from '../config';
 // "Connect an agent": how to drive SilentShorts from Claude, Cursor or n8n. The
 // install has no accounts, so every snippet is the local URL and nothing else.
 
-// The dashboard proxies /api and /videos to the backend but not
-// /mcp (neither the Vite dev proxy nor nginx.conf), so an MCP client must
-// talk to the API container itself: VITE_API_URL when it is set, otherwise
-// the backend's default port on the same host.
+// Same address as the page: the API serves it, or a proxy in front forwards /mcp.
 function localMcpUrl() {
-  const u = getApiUrl('/mcp');
-  if (u.startsWith('http')) return u;
-  try { return `${window.location.protocol}//${window.location.hostname}:8000/mcp`; } catch { return 'http://localhost:8000/mcp'; }
+  return new URL(getApiUrl('/mcp'), window.location.origin).href;
 }
 
 function buildClients(url) {
