@@ -1,3 +1,4 @@
+import io
 import argparse
 import os
 
@@ -154,3 +155,24 @@ def test_early_audio_callback_gets_title_and_chapters(main, fake_ydl, tmp_path):
                                  on_audio=lambda path, dur, meta=None: (got.append((dur, meta)), done.set()))
     assert done.wait(10)
     assert got[0] == (300, {"title": "Talk", "chapters": [{"title": "Intro"}]})
+
+
+def test_the_progress_reaches_the_app_past_an_unfinished_progress_bar(main, fake_ydl, tmp_path, monkeypatch, capsys):
+    """yt-dlp and ffmpeg redraw one line with \r and leave it without a line end."""
+    app = pytest.importorskip("silentshorts.api.app")
+    real = fake_ydl.process_ie_result
+
+    def download(self, info, download=True):
+        print("\r[download]  43% of 100B", end="")
+        for hook in self.params["progress_hooks"]:
+            hook({"status": "downloading", "downloaded_bytes": 43, "total_bytes": 100})
+        return real(self, info, download)
+    monkeypatch.setattr(fake_ydl, "process_ie_result", download)
+    main._download_youtube_video(YT, str(tmp_path), audio_only=True)
+    seen = []
+    monkeypatch.setitem(app.jobs, "j", {"logs": [], "status": "processing"})
+    for line in capsys.readouterr().out.encode().split(b"\n"):
+        app.enqueue_output(io.BytesIO(line + b"\n"), "j")
+        seen.append(app.jobs["j"].get("download") or {})
+    assert any(d.get("bytes") == 43 and d.get("total") == 100 for d in seen)
+    assert not any("DOWNLOAD=" in line for line in app.jobs["j"]["logs"])
