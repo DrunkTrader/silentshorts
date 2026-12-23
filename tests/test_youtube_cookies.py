@@ -238,10 +238,9 @@ def test_quality_probe_checks_with_the_current_cookies(monkeypatch, capsys, tmp_
 
     class FakeYDL:
         def __init__(self, opts):
-            self.file = opts.get("cookiefile")
-            if self.file:
-                with open(self.file, encoding="utf-8") as f:
-                    used.append((self.file, f.read()))
+            cookiefile = opts.get("cookiefile")
+            if cookiefile:
+                used.append(cookiefile.read())      # a stream: nothing on disk
 
         def __enter__(self):
             return self
@@ -262,8 +261,7 @@ def test_quality_probe_checks_with_the_current_cookies(monkeypatch, capsys, tmp_
 
     yc.save(GOOD)
     quality_probe.main()
-    assert [content for _, content in used] == [yc.clean(GOOD)]
-    assert not os.path.exists(used[0][0])
+    assert used == [yc.clean(GOOD)]
 
     used.clear()
     yc.forget()

@@ -10,10 +10,10 @@ Always exits 0 — the caller treats probe failures as "unknown" and starts the
 job anyway (fail-open), where the in-job warning still applies.
 """
 import argparse
+import io
 import json
 import os
 import sys
-import tempfile
 
 from dotenv import load_dotenv
 
@@ -37,15 +37,11 @@ def _find_cookies_path():
     return None
 
 
-def _temp_cookies_file():
-    """YOUTUBE_COOKIES, what the download will use, as a private file to delete."""
+def _cookie_source():
+    """What yt-dlp reads cookies from: YOUTUBE_COOKIES, which the download will use,
+    as a stream (the parent may kill this process, so no copy goes to disk), else a file."""
     cookies = os.environ.get("YOUTUBE_COOKIES")
-    if not cookies:
-        return None
-    fd, path = tempfile.mkstemp(prefix="probe_ck_", suffix=".txt")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(cookies)
-    return path
+    return io.StringIO(cookies) if cookies else _find_cookies_path()
 
 
 def main() -> int:
@@ -68,7 +64,6 @@ def main() -> int:
     except Exception:
         print(json.dumps(result))
         return 0
-    temp_cookies = None
     try:
         import yt_dlp
         from silentshorts.pipeline import ssrf_guard
@@ -88,8 +83,7 @@ def main() -> int:
             def error(self, msg):
                 warnings.append(str(msg))
 
-        temp_cookies = _temp_cookies_file()
-        cookies_path = temp_cookies or _find_cookies_path()
+        cookies = _cookie_source()
         base_opts = {
             'quiet': True,
             'no_warnings': False,
@@ -105,8 +99,8 @@ def main() -> int:
         # cookies, android_vr/web_safari anonymous) are the ones that still
         # serve HD without PO tokens — never override them here.
         attempts = []
-        if cookies_path:
-            attempts.append(("cookie-auth", {**base_opts, 'cookiefile': cookies_path}))
+        if cookies:
+            attempts.append(("cookie-auth", {**base_opts, 'cookiefile': cookies}))
         attempts.append(("anonymous", {**base_opts, 'cookiefile': None}))
 
         for mode, opts in attempts:
@@ -135,9 +129,6 @@ def main() -> int:
         result["cookies_invalid"] = any("no longer valid" in w for w in warnings)
     except Exception:
         pass
-    finally:
-        if temp_cookies:
-            os.unlink(temp_cookies)
 
     print(json.dumps(result))
     return 0
