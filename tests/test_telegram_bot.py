@@ -121,7 +121,7 @@ def test_url_message_opens_panel_and_start_queues_job(rig):
     assert body == {"url": "https://youtu.be/abc", "acknowledged": "true", "output_format": "vertical",
                     "layouts": "auto", "clip_min_seconds": "30", "clip_max_seconds": "60",
                     "captions": "default", "auto_hook": "true", "auto_hook_style": "pill",
-                    "language": "auto", "hindi_script": "hinglish"}
+                    "language": "auto", "hindi_script": "hinglish", "transcriber": "tinyasr"}
     assert "Queued job abcdef12" in rig.texts()[-1]
     assert rig.bot.jobs[str(CHAT)] == ["abcdef12-3456"]
     assert rig.bot.data["job_settings"]["abcdef12-3456"]["priv"] == "private"
@@ -132,12 +132,12 @@ def test_start_sends_exactly_the_chosen_fields(rig):
     rig.routes["POST /api/process"] = httpx.Response(200, json={"job_id": "j1"})
     run(rig.bot.handle_update(msg("https://youtu.be/abc")))
     press(rig, "s:cap:off", "s:lay:split", "s:fmt:square", "s:hook:off", "s:n:5",
-          "s:len:60-90", "s:lng:hi", "s:hs:devanagari", "s:priv:public", "go")
+          "s:len:60-90", "s:lng:hi", "s:hs:devanagari", "s:asr:whisper", "s:priv:public", "go")
     assert form(rig.named("POST /api/process")[0]) == {
         "url": "https://youtu.be/abc", "acknowledged": "true", "output_format": "square",
         "layouts": "split", "clip_min_seconds": "60", "clip_max_seconds": "90",
         "captions": "false", "auto_hook": "false", "target_clips": "5",
-        "language": "hi", "hindi_script": "devanagari"}
+        "language": "hi", "hindi_script": "devanagari", "transcriber": "whisper"}
     assert rig.bot.data["job_settings"]["j1"]["priv"] == "public"
 
 
@@ -159,6 +159,7 @@ def test_language_buttons_and_old_presets(rig):
     run(rig.bot.handle_update(msg("https://youtu.be/abc")))
     panel = last_json(rig, "sendMessage")
     assert "Language: auto" in panel["text"] and "Hindi text: hinglish" in panel["text"]
+    assert "Speech to text: TinyASR" in panel["text"]
     press(rig, "m:lng")
     labels = [b["text"] for row in last_json(rig, "editMessageReplyMarkup")["reply_markup"]["inline_keyboard"]
               for b in row]

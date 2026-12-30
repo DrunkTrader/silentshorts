@@ -67,3 +67,5 @@ README.md
 
 # Rust build output
 osrender/target/
+tinyasr-cli/target/
+tinyasr-cli/vendor/

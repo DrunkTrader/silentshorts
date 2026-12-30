@@ -3,3 +3,6 @@ A fork of OpenShorts (https://github.com/mutonby/openshorts).
 Copyright (c) 2024 OpenShorts
 
 The OpenShorts core application is licensed under the MIT License (see LICENSE).
+
+TinyASR (https://github.com/dkaraush/tinyasr), its models and their training data notices: Apache License 2.0. Built from
+source by tinyasr-cli/build.sh with the change in tinyasr-cli/japanese.patch; its models are downloaded, not included.

@@ -651,13 +651,13 @@ def dedupe_overlapping(shorts, ratio=0.25):
     return [c for _, c in sorted(kept, key=lambda p: p[0])]
 
 
-_SENTENCE_END = (".", "?", "!", "।", "॥")
+_SENTENCE_END = (".", "?", "!", "।", "॥", "。", "？", "！")
 
 
 def _sentence_words(transcript_result):
     """``[(start, end, starts_sentence, ends_sentence)]`` for every timed word,
     sorted. A sentence starts at a segment's first word or after a word ending
-    in ``.?!।``; it ends at a segment's last word or on such a word."""
+    in ``.?!।。``; it ends at a segment's last word or on such a word."""
     out = []
     for g in (transcript_result or {}).get("segments", []):
         timed = [w for w in g.get("words") or []

@@ -22,6 +22,13 @@ dashboard directly on Linux (including aarch64) and on Windows.
    index, every pin in `requirements.txt` installed unchanged (`mediapipe
    0.10.14`, `faster-whisper`, `ultralytics` all have aarch64 wheels) and
    `pip check` is clean.
+   Speech to text (needs git and [Rust](https://rustup.rs) 1.85 or newer, about a minute):
+   `tinyasr-cli/build.sh`. Without it Whisper transcribes everything, more slowly.
+   With Docker but no Rust, build it in a container:
+   ```bash
+   docker run --rm -v "$PWD/tinyasr-cli:/app" -w /app rust:1-slim-trixie sh -c \
+     "apt-get update && apt-get install -y git ca-certificates && ./build.sh && chown -R $(id -u):$(id -g) ."
+   ```
 3. Dashboard (Node 20 or newer): `cd dashboard && npm ci`.
    Tweet Card layout: `cd remotion && npm ci`. The first card also downloads a
    headless Chrome (about 100 MB). Keep Node on the `PATH` of the API process.
@@ -54,7 +61,8 @@ Docker image; native runs use the system `ffmpeg` as is.
    $env:MAX_CONCURRENT_JOBS = "1"
    $env:WHISPER_MODEL = "small"   # "base" on 2 cores
    ```
-4. Run: `uvicorn silentshorts.api.app:app --host 127.0.0.1 --port 8000` (from the repo root); in a second terminal
+4. Speech to text: `sh tinyasr-cli/build.sh` in Git Bash, with Rust installed. Without it Whisper is used.
+5. Run: `uvicorn silentshorts.api.app:app --host 127.0.0.1 --port 8000` (from the repo root); in a second terminal
    `cd dashboard; npm install; $env:VITE_PROXY_TARGET = "http://localhost:8000"; npm run dev`.
 
 Job processes are forced to UTF-8 output on Windows, and the host-wide NVENC

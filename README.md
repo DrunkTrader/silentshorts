@@ -9,7 +9,7 @@ from Google Drive and schedules the clips on YouTube, an MCP server and a REST A
 ## How it works
 
 1. **Ingest.** Upload a file, or give a URL that yt-dlp downloads.
-2. **Transcribe.** faster-whisper writes the transcript with a timestamp for each word.
+2. **Transcribe.** TinyASR (Hindi, English, Japanese) or faster-whisper (every other language) writes the transcript with a timestamp for each word.
 3. **Find scenes.** PySceneDetect finds the camera cuts.
 4. **Pick moments.** Gemini 3.1 Flash-Lite reads the transcript and picks up to 15 moments, 30 to 60 seconds each by default. A local model can do this step instead, see [Run without a Google key](#run-without-a-google-key).
 5. **Cut.** FFmpeg cuts each clip.
@@ -128,7 +128,7 @@ WHISPER_MODEL=large-v3-turbo
 WHISPER_DEVICE=cuda
 WHISPER_COMPUTE=float16
 FFMPEG_ENCODER=auto           # uses h264_nvenc when it works, else x264
-TRANSCRIBE_BACKEND=parakeet   # optional: about twice as fast as whisper, 25 European languages, falls back to whisper
+TRANSCRIBE_BACKEND=whisper    # on the card; or parakeet: about twice as fast, 25 European languages, falls back to whisper
 ASR_GPU_CONCURRENCY=1
 ```
 
@@ -246,7 +246,7 @@ You enter the API keys in the dashboard: Gemini and ElevenLabs. The browser keep
 
 | Layer | Technology |
 |---|---|
-| Backend | Python 3.11, FastAPI, google-genai, faster-whisper, ultralytics (YOLOv8), MediaPipe, OpenCV, yt-dlp, FFmpeg, httpx |
+| Backend | Python 3.11, FastAPI, google-genai, TinyASR, faster-whisper, ultralytics (YOLOv8), MediaPipe, OpenCV, yt-dlp, FFmpeg, httpx |
 | Frontend | React 18, Vite 4, Tailwind CSS 3.4 |
 | AI services | Google Gemini or a local LLM, ElevenLabs |
 | Infrastructure | Docker Compose, AWS S3 |

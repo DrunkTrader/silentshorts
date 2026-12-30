@@ -45,6 +45,7 @@ async def process_endpoint(
     clip_ranges: Optional[str] = Form(None),
     language: Optional[str] = Form(None),
     hindi_script: Optional[str] = Form(None),
+    transcriber: Optional[str] = Form(None),
     tweet_card_json: Optional[str] = Form(None, alias="tweet_card"),
     music_id: Optional[str] = Form(None),
     music_volume: Optional[str] = Form(None),
@@ -83,6 +84,7 @@ async def process_endpoint(
         clip_ranges = body.get("clip_ranges")
         language = body.get("language")
         hindi_script = body.get("hindi_script")
+        transcriber = body.get("transcriber")
         tweet_card_json = body.get("tweet_card")
         music_id = body.get("music_id")
         music_volume = body.get("music_volume")
@@ -247,10 +249,12 @@ async def process_endpoint(
 
     # Spoken language and, for Hindi, the script of captions and copy. Anything
     # unknown means auto / hinglish; the job's env is the only place they live.
-    from silentshorts.pipeline.transcribe_backends import normalize_language
+    # transcriber (tinyasr, whisper, parakeet) replaces the deployment's one.
+    from silentshorts.pipeline.transcribe_backends import normalize_backend, normalize_language
     from silentshorts.render.hinglish import normalize_script
     env["TRANSCRIBE_LANGUAGE"] = normalize_language(language)
     env["HINDI_SCRIPT"] = normalize_script(hindi_script)
+    env["TRANSCRIBE_BACKEND"] = normalize_backend(transcriber)
 
     # captions=false: the source already carries burned-in subtitles (or the
     # caller adds its own later), so skip the free auto-caption pass instead
