@@ -47,3 +47,12 @@ def test_language_is_validated(dirs, sent, expected):
                                            ("latin", "hinglish")])
 def test_hindi_script_is_validated(dirs, sent, expected):
     assert _job_env(hindi_script=sent)["HINDI_SCRIPT"] == expected
+
+
+@pytest.mark.parametrize("deployed,sent,expected", [(None, None, "tinyasr"), (None, "whisper", "whisper"), ("whisper", None, "whisper"),
+                                                    ("whisper", "tinyasr", "tinyasr"), ("parakeet", "nope", "parakeet")])
+def test_transcriber(dirs, monkeypatch, deployed, sent, expected):
+    monkeypatch.delenv("TRANSCRIBE_BACKEND", raising=False)
+    if deployed:
+        monkeypatch.setenv("TRANSCRIBE_BACKEND", deployed)
+    assert _job_env(**({"transcriber": sent} if sent else {}))["TRANSCRIBE_BACKEND"] == expected

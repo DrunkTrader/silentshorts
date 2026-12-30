@@ -149,8 +149,9 @@ ticked); picking one edits the panel and goes back.
 | Hook | pill, off, or any `hooks.HOOK_STYLES` style | `auto_hook` + `auto_hook_style` |
 | Clips | auto, 3, 5, 8, 10 | `target_clips` (left out for auto) |
 | Length | 30-60, 15-30, 30-90, 60-90 s | `clip_min_seconds` / `clip_max_seconds` |
-| Language | auto, English, Hindi | `language` (`auto`, `en`, `hi`) |
+| Language | auto, English, Hindi, Japanese | `language` (`auto`, `en`, `hi`, `ja`) |
 | Hindi text | hinglish, devanagari | `hindi_script` (captions and copy of Hindi jobs; see `architecture/hindi.md`) |
+| Speech to text | TinyASR, Whisper (`TRANSCRIBE_BACKEND` is the default) | `transcriber`; see `architecture/transcription.md` |
 | YouTube privacy | private, unlisted, public | not sent; used by the upload below |
 | Split screen | off, on | not sent; applied after the job (below) |
 | Music | off, or a saved track, at 5, 10, 15, 20, 30, 50 % or a typed percentage (default 10) | `music_id` + `music_volume`, only with a track |
@@ -381,7 +382,7 @@ A clip's `state` is `""`, `scheduled`, `uploading`, `uploaded`, `failed` or
 `late` is the "ran late" note; `keep` is set while the bot holds a cleanup
 keep for the clip.
 
-`settings` is `{"cap", "lay", "fmt", "hook", "n", "len", "lng", "hs", "priv", "spl", "pos",
+`settings` is `{"cap", "lay", "fmt", "hook", "n", "len", "lng", "hs", "asr", "priv", "spl", "pos",
 "rat", "aud", "off", "src", "tc", "ts", "music", "mvol"}`; `src` is `{"id", "name"}` of a
 library item or null, `music` the same for a track and `mvol` its percentage. A job's
 settings also get `music_off` after `/music <job> off`, so a later `/cut` has none.

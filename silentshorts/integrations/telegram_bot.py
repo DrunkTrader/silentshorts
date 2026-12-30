@@ -28,6 +28,7 @@ from silentshorts.integrations.drive_watch import DriveWatch
 from silentshorts.layouts import tweet_card_config as card_cfg
 from silentshorts.layouts import tweet_card_fonts as card_fonts
 from silentshorts.pipeline import jsonfile
+from silentshorts.pipeline.transcribe_backends import normalize_backend
 from silentshorts.render import music as bg_music
 from silentshorts.render.hooks import HOOK_STYLES
 from silentshorts.render.subtitles import CAPTION_PRESETS
@@ -106,8 +107,9 @@ OPTIONS = {
     "hook": ("Hook", ("off", *HOOK_STYLES)),
     "n": ("Clips", ("auto", "3", "5", "8", "10")),
     "len": ("Length", ("30-60", "15-30", "30-90", "60-90")),
-    "lng": ("Language", ("auto", "en", "hi")),                    # /api/process language
+    "lng": ("Language", ("auto", "en", "hi", "ja")),                  # /api/process language
     "hs": ("Hindi text", ("hinglish", "devanagari")),              # /api/process hindi_script
+    "asr": ("Speech to text", tuple(dict.fromkeys((normalize_backend(), "tinyasr", "whisper")))),  # transcriber
     "priv": ("YouTube privacy", ("private", "unlisted", "public")),
 }
 # Split screen (spl): the clip and an extra video from the library, stacked by
@@ -119,7 +121,8 @@ SPLIT_OPTIONS = {
     "off": ("Start offset", ("0", "10", "30", "60")),  # or typed seconds
 }
 DEFAULTS = {"cap": "default", "lay": "auto", "fmt": "vertical", "hook": "pill",
-            "n": "auto", "len": "30-60", "lng": "auto", "hs": "hinglish", "priv": "private",
+            "n": "auto", "len": "30-60", "lng": "auto", "hs": "hinglish",
+            "asr": OPTIONS["asr"][1][0], "priv": "private",
             "spl": "off", "pos": "bottom", "rat": "50/50", "aud": "source", "off": "0", "src": None, "tc": {},
             "ts": None, "music": None, "mvol": bg_music.DEFAULT_VOLUME}
 # Background music: "music" is {"id", "name"} of a track, "mvol" its percentage of the clip's loudness.
@@ -653,7 +656,7 @@ def form_fields(s) -> dict:
     f = {"output_format": s["fmt"], "layouts": s["lay"],
          "captions": "false" if s["cap"] == "off" else s["cap"],
          "auto_hook": "false" if s["hook"] == "off" else "true",
-         "language": s["lng"], "hindi_script": s["hs"]}
+         "language": s["lng"], "hindi_script": s["hs"], "transcriber": s["asr"]}
     if s["hook"] != "off":
         f["auto_hook_style"] = s["hook"]
     if not exact:
@@ -680,7 +683,8 @@ def preset_name(text: str) -> str:
 
 
 def _label(v) -> str:
-    return {"none": "plain crop", "en": "English", "hi": "Hindi"}.get(v, str(v).replace("_", " "))
+    return {"none": "plain crop", "en": "English", "hi": "Hindi", "ja": "Japanese", "tinyasr": "TinyASR",
+            "whisper": "Whisper"}.get(v, str(v).replace("_", " "))
 
 
 def _unlink(path):

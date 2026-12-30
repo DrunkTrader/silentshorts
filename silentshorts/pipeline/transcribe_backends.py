@@ -1,4 +1,4 @@
-"""Transcription backends: NVIDIA Parakeet (onnx-asr) with faster-whisper fallback.
+"""Transcription backends: TinyASR or NVIDIA Parakeet (onnx-asr), with faster-whisper fallback.
 
 Every caller goes through transcribe_media(), which returns the transcript
 contract the whole pipeline depends on:
@@ -18,7 +18,9 @@ Invariants the consumers rely on (clip cutting, karaoke subtitles, Remotion):
   - all numerics are native Python floats (json.dump of the transcript).
   - words sorted by start, segments chronological, absolute file timestamps.
 
-TRANSCRIBE_BACKEND env: "whisper" (default) | "parakeet".
+TRANSCRIBE_BACKEND env: "tinyasr" (default) | "whisper" | "parakeet".
+TinyASR does Hindi, English and Japanese; whisper does every other language, and
+takes over when TinyASR is not built, errors or hears almost nothing.
 The parakeet path falls back to whisper automatically when the model errors,
 produces no usable words, or the detected language is outside its 25
 supported European languages (e.g. Japanese/Chinese/Arabic uploads).
@@ -33,6 +35,8 @@ import tempfile
 import threading
 import time
 
+from silentshorts.pipeline import tinyasr
+from silentshorts.render import japanese
 from silentshorts.render.subtitles import (
     get_whisper_config,
     WHISPER_TRANSCRIBE_PARAMS,
@@ -240,24 +244,43 @@ def run_whisper_transcription(media_path, model_size=None, **params):
         return _run_whisper_once(media_path, model_size, **params)
 
 
-def whisper_params():
+def whisper_params(language=None):
     """Decode params with the VAD switch applied: ``WHISPER_VAD=0`` turns off
     the bundled silero VAD (on by default, it keeps music and noise from being
-    transcribed as speech); ``WHISPER_VAD_MIN_SILENCE_MS`` sets its silence gap."""
+    transcribed as speech); ``WHISPER_VAD_MIN_SILENCE_MS`` sets its silence gap.
+
+    Hindi needs two more. Devanagari takes 3 bytes a letter, so normal text passes
+    whisper's 2.4 compression limit for repeated garbage and every 30 s was decoded
+    up to 6 times. It also takes many tokens a word, so a 30 s window of fast speech
+    ran into the token limit and its end was lost; 15 s windows fit."""
     params = dict(WHISPER_TRANSCRIBE_PARAMS,
                   vad_filter=os.environ.get("WHISPER_VAD", "1").strip() != "0")
     gap = os.environ.get("WHISPER_VAD_MIN_SILENCE_MS", "").strip()
     if params["vad_filter"] and gap.isdigit():
         params["vad_parameters"] = {"min_silence_duration_ms": int(gap)}
+    if language == "hi":
+        params.update(compression_ratio_threshold=4.0, chunk_length=15)
     return params
 
 
-LANGUAGE_CHOICES = ("auto", "en", "hi")
+BACKENDS = ("tinyasr", "whisper", "parakeet")
+
+
+def normalize_backend(value=None):
+    """A known backend: ``value``, else ``TRANSCRIBE_BACKEND``, else tinyasr."""
+    for v in (value, os.environ.get("TRANSCRIBE_BACKEND")):
+        v = str(v or "").strip().lower()
+        if v in BACKENDS:
+            return v
+    return BACKENDS[0]
+
+
+LANGUAGE_CHOICES = ("auto", "en", "hi", "ja")
 DETECT_SECONDS = 30
 
 
 def normalize_language(value):
-    """The job's ``language`` field: ``en``/``hi``, anything else is ``auto``."""
+    """The job's ``language`` field: ``en``/``hi``/``ja``, anything else is ``auto``."""
     v = str(value or "").strip().lower()
     return v if v in LANGUAGE_CHOICES else "auto"
 
@@ -303,7 +326,7 @@ def _transcribe_with_whisper(media_path, language="auto"):
     language = normalize_language(language)
     detected = _detect_whisper_language(media_path) if language == "auto" else language
     model_size = whisper_model_for(detected)
-    params = whisper_params()
+    params = whisper_params(detected)
     if detected:
         params["language"] = detected  # decided already; no second detection pass
     if model_size:
@@ -317,6 +340,8 @@ def _transcribe_with_whisper(media_path, language="auto"):
             {"word": w.word, "start": float(w.start), "end": float(w.end)}
             for w in (segment.words or [])
         ]
+        if info.language == "ja":
+            words = japanese.phrases(words)
         out_segments.append({
             "start": float(segment.start),
             "end": float(segment.end),
@@ -330,6 +355,38 @@ def _transcribe_with_whisper(media_path, language="auto"):
         "language": info.language,
         "segments": out_segments,
     }
+
+
+# --- tinyasr ----------------------------------------------------------------
+
+def _transcribe_with_tinyasr(media_path, language="auto"):
+    """The transcript, or ``tinyasr.Unavailable`` with the reason to use whisper."""
+    if not tinyasr.binary():
+        raise tinyasr.Unavailable("it is not built, run tinyasr-cli/build.sh")
+    audio = _extract_audio(media_path, "s16le")
+    try:
+        language = normalize_language(language)
+        if language == "auto":
+            language = next(iter(tinyasr.detect(audio)), None)
+            if language not in tinyasr.PACKS:   # it takes some Hindi for a close language: ask whisper too
+                language = _detect_whisper_language(media_path)
+            if language not in tinyasr.PACKS:
+                raise tinyasr.Unavailable(f"it does not do the language '{language}'")
+        progress = _TranscribeProgress(os.path.getsize(audio) / 32000.0)
+        segments = tinyasr.segments(tinyasr.words(audio, language, progress.update))
+        progress.update(progress.total)
+    finally:
+        os.remove(audio)
+    count = sum(len(s["words"]) for s in segments)
+    if not count or _sparse(count, progress.total):
+        raise tinyasr.Unavailable(f"it heard only {count} words in {progress.total:.0f}s of audio")
+    return {"text": japanese.join([s["text"] for s in segments]), "language": language, "segments": segments}
+
+
+def _sparse(words, seconds):
+    """Real speech averages >100 wpm; under ~12 wpm on a long video means the
+    audio was mostly not recognized (e.g. unsupported language or music)."""
+    return seconds > 60 and words < seconds * 0.2
 
 
 # --- parakeet ---------------------------------------------------------------
@@ -459,13 +516,13 @@ def release_models():
         print("🧹 [ASR] resident models released")
 
 
-def _extract_wav(media_path):
-    """Parakeet wants 16kHz mono PCM wav; ffmpeg-extract to a temp file."""
-    fd, wav_path = tempfile.mkstemp(suffix=".wav", prefix="asr_")
+def _extract_audio(media_path, container="wav"):
+    """The sound as 16 kHz mono 16-bit PCM in a temp file: a wav, or raw samples (``s16le``)."""
+    fd, wav_path = tempfile.mkstemp(suffix="." + container, prefix="asr_")
     os.close(fd)
     cmd = [
         "ffmpeg", "-y", "-loglevel", "error", "-i", media_path,
-        "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav_path,
+        "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", container, wav_path,
     ]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL,
                    stderr=subprocess.PIPE, timeout=1800)
@@ -508,7 +565,7 @@ def _words_from_tokens(tokens, timestamps, seg_start, seg_end):
 
 
 def _transcribe_with_parakeet(media_path):
-    wav_path = _extract_wav(media_path)
+    wav_path = _extract_audio(media_path)
     try:
         # 16kHz mono s16le wav -> 32000 bytes per second of audio.
         try:
@@ -696,9 +753,7 @@ def _parakeet_fallback_reason(transcript, duration_hint=None):
     if language not in PARAKEET_LANGS:
         return f"language '{language}' outside parakeet's supported set"
     duration = duration_hint or (segments[-1]["end"] if segments else 0)
-    # Real speech averages >100 wpm; under ~12 wpm on a long video means the
-    # audio was mostly not recognized (e.g. unsupported language or music).
-    if duration > 60 and total_words < duration * 0.2:
+    if _sparse(total_words, duration):
         return f"only {total_words} words in {duration:.0f}s of audio"
     return None
 
@@ -726,8 +781,8 @@ def _has_audio_stream(media_path) -> bool:
 def transcribe_media(media_path, language="auto"):
     """Transcribe with the configured backend, falling back to whisper.
 
-    ``language``: ``auto`` detects it from the first seconds, ``en``/``hi`` force it
-    (``hi`` uses ``WHISPER_MODEL_HI`` when set and skips parakeet, which has no Hindi)."""
+    ``language``: ``auto`` detects it from the first seconds, ``en``/``hi``/``ja`` force it
+    (whisper's ``hi`` uses ``WHISPER_MODEL_HI`` when set; parakeet has neither Hindi nor Japanese)."""
     # Silent videos (AI-generated clips, muted screen recordings) have no audio
     # stream; every ASR backend then crashes deep inside libav with an opaque
     # "tuple index out of range". Detect it up front and fail with a clear,
@@ -737,9 +792,17 @@ def transcribe_media(media_path, language="auto"):
             "This video has no audio track. SilentShorts finds viral moments from "
             "speech, so it needs a video with audio.")
 
-    backend = os.environ.get("TRANSCRIBE_BACKEND", "whisper").strip().lower()
+    backend = normalize_backend()
 
-    if backend == "parakeet" and normalize_language(language) != "hi":
+    if backend == "tinyasr":
+        try:
+            transcript = _transcribe_with_tinyasr(media_path, language)
+            print(f"🎙️ [ASR] tinyasr ok: lang={transcript['language']} segments={len(transcript['segments'])}")
+            return transcript
+        except Exception as e:
+            print(f"⚠️ [ASR] tinyasr not used ({type(e).__name__}: {e}), falling back to whisper")
+
+    if backend == "parakeet" and normalize_language(language) not in ("hi", "ja"):
         try:
             transcript = _transcribe_with_parakeet(media_path)
             reason = _parakeet_fallback_reason(transcript)

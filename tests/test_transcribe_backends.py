@@ -73,7 +73,7 @@ def fake_parakeet(monkeypatch):
     ]
     model = SimpleNamespace(recognize=lambda path: iter(segs))
     monkeypatch.setattr(tb, "_get_parakeet_model", lambda: model)
-    monkeypatch.setattr(tb, "_extract_wav", lambda path: "/tmp/fake.wav")
+    monkeypatch.setattr(tb, "_extract_audio", lambda path: "/tmp/fake.wav")
     monkeypatch.setattr(tb.os, "remove", lambda path: None)
     return segs
 

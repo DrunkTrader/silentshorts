@@ -8,6 +8,7 @@ from silentshorts.render.ffmpeg_utils import (video_encode_args, escape_filter_v
 from silentshorts import features
 from silentshorts.render import gpu_decode
 from silentshorts.render import hinglish
+from silentshorts.render import japanese
 from silentshorts.render import profanity
 from silentshorts.render import timing
 from silentshorts.paths import PROJECT_ROOT
@@ -47,8 +48,11 @@ _DEVANAGARI_RE = re.compile("[\u0900-\u097F]")
 
 
 def font_for_text(font_name, texts):
-    """``font_name``, or the Devanagari font when any of ``texts`` has Devanagari."""
-    return DEVANAGARI_FONT if any(_DEVANAGARI_RE.search(t or "") for t in texts) else font_name
+    """``font_name``, or the bundled font of the script when any of ``texts`` is Devanagari or Japanese."""
+    texts = list(texts)
+    if any(_DEVANAGARI_RE.search(t or "") for t in texts):
+        return DEVANAGARI_FONT
+    return japanese.FONT if any(map(japanese.has, texts)) else font_name
 
 
 def merge_continuation_words(words):
@@ -202,10 +206,10 @@ def _collect_word_blocks(transcript, clip_start, clip_end, max_chars=20, max_dur
             block_start = word['start']
             continue
 
-        current_text_len = sum(len(w['word']) + 1 for w in current_block)
+        current_text_len = japanese.width(japanese.join([w['word'] for w in current_block])) + 1
         duration = word['end'] - block_start
 
-        if (current_text_len + len(word['word']) > max_chars or duration > max_duration
+        if (current_text_len + japanese.width(word['word']) > max_chars or duration > max_duration
                 or (max_words and len(current_block) >= max_words)):
             blocks.append(current_block)
             current_block = [word]
@@ -229,7 +233,7 @@ def generate_srt(transcript, clip_start, clip_end, output_path, max_chars=20, ma
 
     srt_content = ""
     for index, block in enumerate(blocks, 1):
-        text = " ".join(w['word'] for w in block).strip()
+        text = japanese.join([w['word'] for w in block])
         srt_content += format_srt_block(index, block[0]['start'], block[-1]['end'], text)
 
     # Write UTF-8 with BOM so Windows/FFmpeg subtitle readers reliably detect Unicode text.
@@ -447,6 +451,10 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
 
     safe_font = _sanitize_font_name(font_for_text(
         font_name, (w["word"] for block in blocks for w in block)))
+    if safe_font == japanese.FONT:
+        # Full-width characters are square: at size 37 six of them fill a 9:16 frame.
+        longest = max(japanese.width(japanese.join([w["word"] for w in b])) for b in blocks) / 2
+        final_fontsize = max(font_floor, min(final_fontsize, int(210 / longest)))
     base_opacity = _clamp_number(base_opacity, 0.05, 1.0, 1.0)
     # Dim inactive words via a fully-opaque scaled color (NOT alpha — see
     # _dim_hex_color); the active word overrides the color inline.
@@ -539,21 +547,23 @@ def generate_ass(transcript, clip_start, clip_end, output_path,
             if ev_end <= ev_start:
                 continue
 
-            parts = []
+            line = ""
             for j, other in enumerate(block):
+                if j:
+                    line += japanese.gap(block[j - 1]['word'], other['word'])
                 text = _escape_ass_text(other['word'])
                 if uppercase:
                     text = text.upper()
                 if j == i:
-                    parts.append(f"{active_prefix}{text}{{\\r}}")
+                    line += f"{active_prefix}{text}{{\\r}}"
                 elif reveal and j > i:
-                    parts.append(f"{{\\alpha&HFF&}}{text}{{\\r}}")
+                    line += f"{{\\alpha&HFF&}}{text}{{\\r}}"
                 else:
-                    parts.append(text)
+                    line += text
 
             events.append(
                 f"Dialogue: 0,{_ass_time(ev_start)},{_ass_time(ev_end)},Default,,0,0,0,,"
-                f"{seam_prefix(ev_start)}{' '.join(parts)}"
+                f"{seam_prefix(ev_start)}{line}"
             )
 
     if not events:

@@ -1,0 +1,15 @@
+[package]
+name = "silentshorts-tinyasr"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Command line for TinyASR, called by silentshorts/pipeline/tinyasr.py"
+publish = false
+
+[dependencies]
+tinyasr = { path = "vendor/tinyasr" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

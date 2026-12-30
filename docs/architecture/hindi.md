@@ -2,12 +2,15 @@
 
 Job fields on `/api/process` (also JSON and the Telegram panel's Language / Hindi text):
 
-- `language`: `auto` (default), `en`, `hi`. Anything else means `auto`. Stored in the job env as
+- `language`: `auto` (default), `en`, `hi`, `ja`. Anything else means `auto`. Stored in the job env as
   `TRANSCRIBE_LANGUAGE`.
 - `hindi_script`: `hinglish` (default) or `devanagari`. Env `HINDI_SCRIPT`. Only read when the
   transcript language is `hi`; English and every other language are untouched.
 
 ## Transcription (`transcribe_backends`)
+
+TinyASR by default: see [transcription.md](transcription.md). It writes Hindi in Devanagari and the English words in it
+in Latin letters. When Whisper does it instead:
 
 - `auto`: `detect_language` of the default Whisper model on the first 30 s (one encoder pass, no
   decode), then one transcription with the language fixed. `en`/`hi` skip the detection.
@@ -17,6 +20,7 @@ Job fields on `/api/process` (also JSON and the Telegram panel's Language / Hind
   converted to CTranslate2); it is downloaded by faster-whisper, never bundled.
   The singleton is keyed per model and the old one is unloaded before the new one loads, so the two
   are never resident together; `release_models()` is still called after every ASR.
+- Hindi is decoded with `compression_ratio_threshold=4.0` and `chunk_length=15` (`whisper_params` says why).
 - `hi` never goes through Parakeet (no Hindi). `WHISPER_VAD` is unchanged.
 - Script drift: `hi` expects Devanagari; Latin words in it are normal, Cyrillic/Greek count as drift.
 

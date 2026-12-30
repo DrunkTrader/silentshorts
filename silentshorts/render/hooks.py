@@ -8,6 +8,7 @@ import urllib.request
 import uuid
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
+from silentshorts.render import japanese
 from silentshorts.render import timing
 from silentshorts.render.ffmpeg_utils import video_encode_args, QUALITY, METADATA_SCRUB, finished_before_crash
 from silentshorts.render import gpu_decode
@@ -36,7 +37,8 @@ PILL_FONT_PATH = os.path.join(FONT_DIR, "Montserrat-ExtraBold.ttf")
 HOOK_FONTS = {
     "montserrat": (PILL_FONT_PATH, 0.064),
     "anton": (os.path.join(FONT_DIR, "Anton-Regular.ttf"), 0.08),
-    # SIL OFL (fonts/NotoSansDevanagari-OFL.txt); the other three have no Devanagari glyphs.
+    # SIL OFL (fonts/*-OFL.txt); the other three have no Devanagari or Japanese glyphs.
+    "japanese": (os.path.join(FONT_DIR, "NotoSansJP-Bold.otf"), 0.05),
     "devanagari": (os.path.join(FONT_DIR, "NotoSansDevanagari-Bold.ttf"), 0.05),
     "serif": (FONT_PATH, 0.05),
 }
@@ -178,8 +180,9 @@ def _break_long_word(draw, word, font, emoji_font, max_width):
     current = ""
     for ch in word:
         if current and _measure_width(draw, current + ch, font, emoji_font) > max_width:
-            pieces.append(current)
-            current = ch
+            keep = -1 if len(current) > 1 and japanese.starts_with_mark(ch) else None
+            pieces.append(current[:keep])
+            current = (current[-1] if keep else "") + ch
         else:
             current += ch
     if current:
@@ -287,6 +290,8 @@ def create_hook_image(text, target_width, output_image_path="hook_overlay.png", 
     default_font = "montserrat" if look.get("font") == PILL_FONT_PATH else "serif"
     if re.search("[\u0900-\u097F]", text):
         font = "devanagari"  # whatever was chosen: its glyphs would be boxes
+    elif japanese.has(text):
+        font = "japanese"
     font_path, size_factor = HOOK_FONTS.get(font or default_font, HOOK_FONTS[default_font])
     base_font_size = int(target_width * size_factor)
     font_size = int(base_font_size * font_scale)

@@ -1,0 +1,16 @@
+diff --git a/src/model.rs b/src/model.rs
+index d9b2588..aadc1ee 100644
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -1445,6 +1445,11 @@ fn file_langs(w: &Tensors, n: usize) -> R<Vec<LangInfo>> {
+             }
+             l.ends = w.text.get(&crate::compat::cat_idx("lang.", k, ".ends")).cloned().unwrap_or_default();
+             l.trim = w.text.get(&crate::compat::cat_idx("lang.", k, ".trim")).cloned().unwrap_or_default();
++            // the Japanese pack names no writing rules: a time per character and its own punctuation, as Chinese has
++            if code.starts_with("ja") && l.ends.is_empty() {
++                (l.full_stop, l.units) = ('。', Units::Char);
++                (l.ends, l.trim) = ("。？！".into(), "、，；：".into());
++            }
+             Ok(l)
+         })
+         .collect()

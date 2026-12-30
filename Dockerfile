@@ -51,6 +51,13 @@ RUN mkdir -p /out && if [ "$GPU" = "1" ]; then \
       && cp target/release/osrender /out/; \
     fi
 
+# tinyasr-cli (Rust): the default speech to text for Hindi, English and Japanese. It needs nothing at run time; the
+# model files are fetched on first use into the Hugging Face cache.
+FROM rust:1-slim-trixie@sha256:7eab7ce19273ce785e0ca7578bdf7bc1fcbae621775a8197379a04c9f6e03cd5 AS tinyasr
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY tinyasr-cli /src/tinyasr-cli
+RUN sh /src/tinyasr-cli/build.sh
+
 # Final stage
 FROM python:3.11-slim@sha256:65bd3d9f1d7fa268dd1909973ba7eb4bdf41f6dcf2cfbe76ba9528b170f3fd79
 
@@ -98,6 +105,7 @@ ENV BGUTIL_SCRIPT_PATH=/opt/bgutil-provider/server/build/generate_once.js
 COPY --from=builder /opt/venv /opt/venv
 # Empty on CPU builds.
 COPY --from=osrender /out/ /usr/local/bin/
+COPY --from=tinyasr /src/tinyasr-cli/target/release/silentshorts-tinyasr /usr/local/bin/
 ENV PATH="/opt/venv/bin:$PATH"
 ENV PYTHONUNBUFFERED=1
 

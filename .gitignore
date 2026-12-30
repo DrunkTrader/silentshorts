@@ -52,6 +52,8 @@ CLAUDE.local.md
 
 # Rust build output
 osrender/target/
+tinyasr-cli/target/
+tinyasr-cli/vendor/
 
 # Split-screen library import folder (only its README is versioned)
 split_library/*

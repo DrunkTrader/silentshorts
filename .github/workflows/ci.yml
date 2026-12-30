@@ -57,6 +57,16 @@ jobs:
       - name: Run tests
         run: pytest tests/ -v
 
+  # The speech recognizer: TinyASR at the pinned commit, our patch and the command line around it.
+  tinyasr-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: tinyasr-cli/build.sh
+      - name: It starts
+        run: tinyasr-cli/target/release/silentshorts-tinyasr 2>&1 | grep usage
+
   frontend-build:
     runs-on: ubuntu-latest
     defaults:

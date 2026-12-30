@@ -113,11 +113,20 @@ def check_gpu():
         GPU_IMAGE + " so scene detection can run on the card."
 
 
+def check_tinyasr():
+    from silentshorts.pipeline import tinyasr, transcribe_backends
+    if transcribe_backends.normalize_backend() != "tinyasr":
+        return "skip", "off (TRANSCRIBE_BACKEND)", ""
+    if not tinyasr.binary():
+        return "warn", "not built: whisper transcribes everything", "Run tinyasr-cli/build.sh (needs git and Rust)."
+    return "ok", "Hindi, English and Japanese; whisper for the rest", ""
+
+
 def check_whisper():
     from silentshorts.pipeline import transcribe_backends
     cfg = transcribe_backends.get_whisper_config()
     detail = f"faster-whisper {cfg['model_size']} on {cfg['device']} ({cfg['compute_type']})"
-    if os.environ.get("TRANSCRIBE_BACKEND", "whisper").strip().lower() == "parakeet":
+    if transcribe_backends.normalize_backend() == "parakeet":
         detail = "parakeet first (onnxruntime), then " + detail
     fix = "Set WHISPER_DEVICE=cuda to transcribe on the card."
     gpu = _gpu()
@@ -216,6 +225,7 @@ CHECKS = [
     ("nvenc", check_nvenc),
     ("yt-dlp", check_ytdlp),
     ("gpu", check_gpu),
+    ("tinyasr", check_tinyasr),
     ("device: whisper", check_whisper),
     ("device: scenes", check_scenes),
     ("device: encoder", check_encoder),
